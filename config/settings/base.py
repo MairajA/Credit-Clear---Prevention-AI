@@ -104,6 +104,11 @@ LOCAL_APPS = [
     "credit_clear.education",
     "credit_clear.notifications",
     "credit_clear.analytics",
+    "credit_clear.budgeting",
+    "credit_clear.savings",
+    "credit_clear.concierge",
+    "credit_clear.widgets",
+    "credit_clear.copilot",
 ]
 # https://docs.djangoproject.com/en/dev/ref/settings/#installed-apps
 INSTALLED_APPS = DJANGO_APPS + THIRD_PARTY_APPS + LOCAL_APPS

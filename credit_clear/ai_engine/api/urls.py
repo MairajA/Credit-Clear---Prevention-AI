@@ -3,9 +3,12 @@ from django.urls import path
 from .views import AnalysisDetailView
 from .views import AnalysisLatestView
 from .views import AnalysisListView
+from .views import RecoveryPlanActivateView
+from .views import RecoveryPlanAuthorizeView
 from .views import RecoveryPlanDetailView
 from .views import RecoveryPlanGenerateView
 from .views import RecoveryPlanListView
+from .views import RecoveryPlanProgressView
 from .views import ReportPullCreateView
 from .views import ReportPullDetailView
 from .views import ReportPullListView
@@ -25,4 +28,7 @@ urlpatterns = [
     path("recovery-plans/", RecoveryPlanListView.as_view(), name="recovery_plan_list"),
     path("recovery-plans/generate/", RecoveryPlanGenerateView.as_view(), name="recovery_plan_generate"),
     path("recovery-plans/<int:pk>/", RecoveryPlanDetailView.as_view(), name="recovery_plan_detail"),
+    path("recovery-plans/<int:pk>/progress/", RecoveryPlanProgressView.as_view(), name="recovery_plan_progress"),
+    path("recovery-plans/<int:pk>/authorize/", RecoveryPlanAuthorizeView.as_view(), name="recovery_plan_authorize"),
+    path("recovery-plans/<int:pk>/activate/", RecoveryPlanActivateView.as_view(), name="recovery_plan_activate"),
 ]

@@ -1,7 +1,42 @@
 from rest_framework import serializers
 
+from credit_clear.risk_monitoring.models import CreditScore
 from credit_clear.risk_monitoring.models import RiskAlert
 from credit_clear.risk_monitoring.models import RiskScoreSnapshot
+
+
+class CreditScoreSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = CreditScore
+        fields = [
+            "id",
+            "score",
+            "source",
+            "rating",
+            "score_change",
+            "factors",
+            "fetched_at",
+        ]
+        read_only_fields = fields
+
+
+class CreditScoreCreateSerializer(serializers.Serializer):
+    score = serializers.IntegerField(min_value=300, max_value=850)
+    source = serializers.ChoiceField(choices=CreditScore.Source.choices)
+    factors = serializers.ListField(
+        child=serializers.CharField(max_length=255),
+        required=False,
+        default=list,
+    )
+
+
+class CreditScoreSummarySerializer(serializers.Serializer):
+    latest_score = serializers.IntegerField(allow_null=True)
+    rating = serializers.CharField(allow_null=True)
+    source = serializers.CharField(allow_null=True)
+    change_30d = serializers.IntegerField()
+    trend = serializers.CharField()  # improving | stable | declining
+    history = CreditScoreSerializer(many=True)
 
 
 class RiskScoreSnapshotSerializer(serializers.ModelSerializer):

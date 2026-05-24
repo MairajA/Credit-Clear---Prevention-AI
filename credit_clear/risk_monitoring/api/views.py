@@ -8,13 +8,18 @@ from django.utils.decorators import method_decorator
 from django.views.decorators.csrf import csrf_exempt
 from rest_framework.views import APIView
 
+from credit_clear.risk_monitoring.models import CreditScore
 from credit_clear.risk_monitoring.models import RiskAlert
 from credit_clear.risk_monitoring.models import RiskScoreSnapshot
 from credit_clear.utils.auth import bearer_auth
+from credit_clear.utils.response import created
 from credit_clear.utils.response import not_found
 from credit_clear.utils.response import success
 from credit_clear.utils.response import validation_error
 
+from .serializers import CreditScoreCreateSerializer
+from .serializers import CreditScoreSerializer
+from .serializers import CreditScoreSummarySerializer
 from .serializers import RiskAlertSerializer
 from .serializers import RiskDashboardSerializer
 from .serializers import RiskScoreSnapshotSerializer
@@ -252,4 +257,139 @@ class RiskDashboardView(APIView):
             "last_evaluated_at": latest_score.evaluated_at if latest_score else None,
         }
         serializer = RiskDashboardSerializer(data)
+        return success(serializer.data)
+
+
+# ╔══════════════════════════════════════════════════════════════════════════╗
+# ║  CREDIT SCORE                                                            ║
+# ╚══════════════════════════════════════════════════════════════════════════╝
+
+
+class CreditScoreListView(APIView):
+    """
+    GET /api/v1/risk-monitoring/credit-scores/
+    Credit score history.
+
+    Query params: source, days (default 365)
+    """
+
+    def get(self, request):
+        user, err = bearer_auth(request)
+        if err:
+            return err
+
+        days = int(request.query_params.get("days", 365))
+        since = timezone.now() - timedelta(days=days)
+
+        qs = CreditScore.objects.filter(user=user, fetched_at__gte=since)
+
+        source = request.query_params.get("source")
+        if source:
+            qs = qs.filter(source=source)
+
+        serializer = CreditScoreSerializer(qs[:100], many=True)
+        return success(serializer.data)
+
+
+class CreditScoreLatestView(APIView):
+    """
+    GET /api/v1/risk-monitoring/credit-scores/latest/
+    Most recent credit score.
+    """
+
+    def get(self, request):
+        user, err = bearer_auth(request)
+        if err:
+            return err
+
+        score = CreditScore.objects.filter(user=user).first()
+        if not score:
+            return not_found("No credit score available yet.")
+
+        serializer = CreditScoreSerializer(score)
+        return success(serializer.data)
+
+
+@method_decorator(csrf_exempt, name="dispatch")
+class CreditScoreCreateView(APIView):
+    """
+    POST /api/v1/risk-monitoring/credit-scores/
+    Record a new credit score (from bureau pull or manual entry).
+    """
+
+    def post(self, request):
+        user, err = bearer_auth(request)
+        if err:
+            return err
+
+        serializer = CreditScoreCreateSerializer(data=request.data)
+        if not serializer.is_valid():
+            return validation_error(serializer.errors)
+
+        score_val = serializer.validated_data["score"]
+        source = serializer.validated_data["source"]
+        factors = serializer.validated_data.get("factors", [])
+
+        # Compute change from previous score of the same source
+        previous = (
+            CreditScore.objects
+            .filter(user=user, source=source)
+            .first()
+        )
+        score_change = score_val - previous.score if previous else 0
+
+        credit_score = CreditScore.objects.create(
+            user=user,
+            score=score_val,
+            source=source,
+            rating=CreditScore.compute_rating(score_val),
+            score_change=score_change,
+            factors=factors,
+        )
+
+        return created(CreditScoreSerializer(credit_score).data)
+
+
+class CreditScoreSummaryView(APIView):
+    """
+    GET /api/v1/risk-monitoring/credit-scores/summary/
+    Score summary with trend for the Home screen.
+    """
+
+    def get(self, request):
+        user, err = bearer_auth(request)
+        if err:
+            return err
+
+        latest = CreditScore.objects.filter(user=user).first()
+
+        # 30-day change
+        change_30d = 0
+        trend = "stable"
+        if latest:
+            thirty_ago = latest.fetched_at - timedelta(days=30)
+            previous = (
+                CreditScore.objects
+                .filter(user=user, source=latest.source, fetched_at__lte=thirty_ago)
+                .first()
+            )
+            if previous:
+                change_30d = latest.score - previous.score
+                if change_30d > 5:
+                    trend = "improving"
+                elif change_30d < -5:
+                    trend = "declining"
+
+        # Recent history (last 12 entries)
+        history = CreditScore.objects.filter(user=user)[:12]
+
+        data = {
+            "latest_score": latest.score if latest else None,
+            "rating": latest.rating if latest else None,
+            "source": latest.source if latest else None,
+            "change_30d": change_30d,
+            "trend": trend,
+            "history": CreditScoreSerializer(history, many=True).data,
+        }
+        serializer = CreditScoreSummarySerializer(data)
         return success(serializer.data)

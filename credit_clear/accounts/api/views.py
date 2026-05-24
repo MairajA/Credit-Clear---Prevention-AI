@@ -7,8 +7,18 @@ from django.utils.decorators import method_decorator
 from django.views.decorators.csrf import csrf_exempt
 from rest_framework.views import APIView
 
+from datetime import timedelta
+
+from django.db.models import Count
+from django.db.models import Max
+from django.db.models import Q
+from django.db.models import Sum
+from django.db.models.functions import TruncMonth
+
+from credit_clear.accounts.models import DetectedSubscription
 from credit_clear.accounts.models import FinancialInstitution
 from credit_clear.accounts.models import LinkedAccount
+from credit_clear.accounts.models import NetWorthSnapshot
 from credit_clear.accounts.models import PaymentDue
 from credit_clear.accounts.models import Transaction
 from credit_clear.users.api.views import _json_body
@@ -19,14 +29,27 @@ from credit_clear.utils.response import not_found
 from credit_clear.utils.response import success
 from credit_clear.utils.response import validation_error
 
+from credit_clear.accounts.services import detect_subscriptions
+
 from .serializers import AnalysisStatusSerializer
+from .serializers import DetectedSubscriptionListSerializer
+from .serializers import DetectedSubscriptionSerializer
+from .serializers import ManualSubscriptionSerializer
+from .serializers import SubscriptionDetectionResultSerializer
+from .serializers import SubscriptionSummarySerializer
 from .serializers import FinancialInstitutionSerializer
 from .serializers import LinkedAccountCreateSerializer
 from .serializers import LinkedAccountSerializer
 from .serializers import ManualAccountSerializer
 from .serializers import ManualBillSerializer
+from .serializers import MerchantSpendingSerializer
 from .serializers import PaymentDueSerializer
 from .serializers import ScanResultSerializer
+from .serializers import SpendingByCategorySerializer
+from .serializers import SpendingInsightsSerializer
+from .serializers import NetWorthSnapshotSerializer
+from .serializers import NetWorthSummarySerializer
+from .serializers import SpendingTrendSerializer
 from .serializers import TransactionSerializer
 
 logger = logging.getLogger(__name__)
@@ -270,6 +293,35 @@ class AccountRefreshView(APIView):
         return success({"detail": "Account sync initiated."})
 
 
+class AccountLinkStatusView(APIView):
+    """
+    GET /api/v1/accounts/linked/{id}/status/
+    Poll the linking/verification status of an account.
+    Used by the "Waiting for Verification" screen.
+    """
+
+    def get(self, request, pk: int):
+        user, err = bearer_auth(request)
+        if err:
+            return err
+
+        try:
+            account = LinkedAccount.objects.select_related("institution").get(pk=pk, user=user)
+        except LinkedAccount.DoesNotExist:
+            return not_found("Account not found.")
+
+        data = {
+            "account_id": account.pk,
+            "institution_name": account.institution.name,
+            "status": account.status,
+            "is_verified": account.status == LinkedAccount.LinkStatus.ACTIVE,
+            "display_name": account.display_name,
+            "account_type": account.account_type,
+            "updated_at": account.updated_at.isoformat(),
+        }
+        return success(data)
+
+
 # ╔══════════════════════════════════════════════════════════════════════════╗
 # ║  CARDS CONFIRMATION                                                      ║
 # ╚══════════════════════════════════════════════════════════════════════════╝
@@ -504,7 +556,6 @@ class ScanResultsView(APIView):
         if err:
             return err
 
-        from datetime import timedelta
         three_days = timezone.now().date() + timedelta(days=3)
         payments_at_risk = PaymentDue.objects.filter(
             account__user=user,
@@ -532,4 +583,643 @@ class ScanResultsView(APIView):
             "estimated_score_boost_max": estimated_max,
         }
         serializer = ScanResultSerializer(data)
+        return success(serializer.data)
+
+
+# ╔══════════════════════════════════════════════════════════════════════════╗
+# ║  SPENDING ANALYTICS                                                      ║
+# ╚══════════════════════════════════════════════════════════════════════════╝
+
+
+class SpendingByCategoryView(APIView):
+    """
+    GET /api/v1/accounts/spending/by-category/
+    Spending breakdown by category for a given period.
+
+    Query params:
+        months: number of months to look back (default 1)
+        account: filter by account ID
+    """
+
+    def get(self, request):
+        user, err = bearer_auth(request)
+        if err:
+            return err
+
+        months = min(int(request.query_params.get("months", 1)), 12)
+        since = timezone.now().date() - timedelta(days=months * 30)
+
+        qs = Transaction.objects.filter(
+            account__user=user,
+            transaction_type__in=[
+                Transaction.TransactionType.DEBIT,
+                Transaction.TransactionType.PAYMENT,
+                Transaction.TransactionType.FEE,
+            ],
+            transaction_date__gte=since,
+            status=Transaction.TransactionStatus.POSTED,
+        )
+
+        account_id = request.query_params.get("account")
+        if account_id:
+            qs = qs.filter(account_id=account_id)
+
+        breakdown = (
+            qs.values("category")
+            .annotate(
+                total_amount=Sum("amount"),
+                transaction_count=Count("id"),
+            )
+            .order_by("-total_amount")
+        )
+
+        grand_total = sum(row["total_amount"] for row in breakdown if row["total_amount"])
+
+        result = []
+        for row in breakdown:
+            cat = row["category"] or "Uncategorized"
+            total = row["total_amount"] or 0
+            pct = (total / grand_total * 100) if grand_total else 0
+            result.append({
+                "category": cat,
+                "total_amount": total,
+                "transaction_count": row["transaction_count"],
+                "percentage": round(pct, 2),
+            })
+
+        serializer = SpendingByCategorySerializer(result, many=True)
+        return success(serializer.data)
+
+
+class SpendingTrendsView(APIView):
+    """
+    GET /api/v1/accounts/spending/trends/
+    Monthly spending and income trends.
+
+    Query params:
+        months: number of months (default 6, max 24)
+        account: filter by account ID
+    """
+
+    def get(self, request):
+        user, err = bearer_auth(request)
+        if err:
+            return err
+
+        months = min(int(request.query_params.get("months", 6)), 24)
+        since = timezone.now().date() - timedelta(days=months * 30)
+
+        base_qs = Transaction.objects.filter(
+            account__user=user,
+            transaction_date__gte=since,
+            status=Transaction.TransactionStatus.POSTED,
+        )
+
+        account_id = request.query_params.get("account")
+        if account_id:
+            base_qs = base_qs.filter(account_id=account_id)
+
+        spending_types = [
+            Transaction.TransactionType.DEBIT,
+            Transaction.TransactionType.PAYMENT,
+            Transaction.TransactionType.FEE,
+        ]
+        income_types = [
+            Transaction.TransactionType.CREDIT,
+        ]
+
+        monthly_data = (
+            base_qs
+            .annotate(month=TruncMonth("transaction_date"))
+            .values("month")
+            .annotate(
+                total_spent=Sum("amount", filter=Q(transaction_type__in=spending_types)),
+                total_income=Sum("amount", filter=Q(transaction_type__in=income_types)),
+                transaction_count=Count("id"),
+            )
+            .order_by("month")
+        )
+
+        result = []
+        for row in monthly_data:
+            spent = row["total_spent"] or 0
+            income = row["total_income"] or 0
+            result.append({
+                "period": row["month"].strftime("%Y-%m"),
+                "total_spent": spent,
+                "total_income": income,
+                "net": income - spent,
+                "transaction_count": row["transaction_count"],
+            })
+
+        serializer = SpendingTrendSerializer(result, many=True)
+        return success(serializer.data)
+
+
+class MerchantSpendingView(APIView):
+    """
+    GET /api/v1/accounts/spending/by-merchant/
+    Top merchants by spending.
+
+    Query params:
+        months: look-back period (default 3, max 12)
+        limit: number of merchants (default 20, max 50)
+    """
+
+    def get(self, request):
+        user, err = bearer_auth(request)
+        if err:
+            return err
+
+        months = min(int(request.query_params.get("months", 3)), 12)
+        limit = min(int(request.query_params.get("limit", 20)), 50)
+        since = timezone.now().date() - timedelta(days=months * 30)
+
+        merchants = (
+            Transaction.objects
+            .filter(
+                account__user=user,
+                transaction_type__in=[
+                    Transaction.TransactionType.DEBIT,
+                    Transaction.TransactionType.PAYMENT,
+                ],
+                transaction_date__gte=since,
+                status=Transaction.TransactionStatus.POSTED,
+            )
+            .exclude(merchant_name="")
+            .values("merchant_name")
+            .annotate(
+                total_amount=Sum("amount"),
+                transaction_count=Count("id"),
+                last_transaction_date=Max("transaction_date"),
+                is_recurring=Max("is_recurring"),  # True if any txn is recurring
+            )
+            .order_by("-total_amount")[:limit]
+        )
+
+        result = []
+        for row in merchants:
+            result.append({
+                "merchant_name": row["merchant_name"],
+                "total_amount": row["total_amount"] or 0,
+                "transaction_count": row["transaction_count"],
+                "last_transaction_date": row["last_transaction_date"],
+                "is_recurring": bool(row["is_recurring"]),
+            })
+
+        serializer = MerchantSpendingSerializer(result, many=True)
+        return success(serializer.data)
+
+
+class SpendingInsightsView(APIView):
+    """
+    GET /api/v1/accounts/spending/insights/
+    High-level spending insights comparing this month vs last month.
+    """
+
+    def get(self, request):
+        user, err = bearer_auth(request)
+        if err:
+            return err
+
+        today = timezone.now().date()
+        this_month_start = today.replace(day=1)
+        last_month_end = this_month_start - timedelta(days=1)
+        last_month_start = last_month_end.replace(day=1)
+
+        spending_types = [
+            Transaction.TransactionType.DEBIT,
+            Transaction.TransactionType.PAYMENT,
+            Transaction.TransactionType.FEE,
+        ]
+
+        base_qs = Transaction.objects.filter(
+            account__user=user,
+            transaction_type__in=spending_types,
+            status=Transaction.TransactionStatus.POSTED,
+        )
+
+        this_month_qs = base_qs.filter(transaction_date__gte=this_month_start)
+        last_month_qs = base_qs.filter(
+            transaction_date__gte=last_month_start,
+            transaction_date__lte=last_month_end,
+        )
+
+        this_month_total = this_month_qs.aggregate(t=Sum("amount"))["t"] or 0
+        last_month_total = last_month_qs.aggregate(t=Sum("amount"))["t"] or 0
+
+        if last_month_total:
+            mom_change = round(
+                ((this_month_total - last_month_total) / last_month_total) * 100, 2,
+            )
+        else:
+            mom_change = 0
+
+        # Top category this month
+        top_cat_row = (
+            this_month_qs.values("category")
+            .annotate(total=Sum("amount"))
+            .order_by("-total")
+            .first()
+        )
+        top_category = (top_cat_row["category"] or "Uncategorized") if top_cat_row else None
+
+        # Top merchant this month
+        top_merchant_row = (
+            this_month_qs.exclude(merchant_name="")
+            .values("merchant_name")
+            .annotate(total=Sum("amount"))
+            .order_by("-total")
+            .first()
+        )
+        top_merchant = top_merchant_row["merchant_name"] if top_merchant_row else None
+
+        # Recurring spend this month
+        recurring_spend = (
+            this_month_qs.filter(is_recurring=True)
+            .aggregate(t=Sum("amount"))["t"]
+        ) or 0
+
+        # Category breakdown for this month
+        breakdown = (
+            this_month_qs.values("category")
+            .annotate(total_amount=Sum("amount"), transaction_count=Count("id"))
+            .order_by("-total_amount")
+        )
+
+        categories = []
+        for row in breakdown:
+            cat = row["category"] or "Uncategorized"
+            total = row["total_amount"] or 0
+            pct = (total / this_month_total * 100) if this_month_total else 0
+            categories.append({
+                "category": cat,
+                "total_amount": total,
+                "transaction_count": row["transaction_count"],
+                "percentage": round(pct, 2),
+            })
+
+        data = {
+            "total_spent_this_month": this_month_total,
+            "total_spent_last_month": last_month_total,
+            "month_over_month_change": mom_change,
+            "top_category": top_category,
+            "top_merchant": top_merchant,
+            "recurring_spend": recurring_spend,
+            "categories": categories,
+        }
+        serializer = SpendingInsightsSerializer(data)
+        return success(serializer.data)
+
+
+# ╔══════════════════════════════════════════════════════════════════════════╗
+# ║  SUBSCRIPTIONS                                                           ║
+# ╚══════════════════════════════════════════════════════════════════════════╝
+
+
+class SubscriptionListView(APIView):
+    """
+    GET /api/v1/accounts/subscriptions/
+    List detected and tracked subscriptions.
+
+    Query params: status, frequency
+    """
+
+    def get(self, request):
+        user, err = bearer_auth(request)
+        if err:
+            return err
+
+        qs = (
+            DetectedSubscription.objects
+            .filter(user=user)
+            .select_related("account")
+            .order_by("-amount")
+        )
+
+        status_filter = request.query_params.get("status")
+        if status_filter:
+            qs = qs.filter(status=status_filter)
+
+        frequency = request.query_params.get("frequency")
+        if frequency:
+            qs = qs.filter(frequency=frequency)
+
+        serializer = DetectedSubscriptionListSerializer(qs[:100], many=True)
+        return success(serializer.data)
+
+
+class SubscriptionDetailView(APIView):
+    """
+    GET /api/v1/accounts/subscriptions/{id}/
+    """
+
+    def get(self, request, pk: int):
+        user, err = bearer_auth(request)
+        if err:
+            return err
+
+        try:
+            sub = (
+                DetectedSubscription.objects
+                .select_related("account")
+                .get(pk=pk, user=user)
+            )
+        except DetectedSubscription.DoesNotExist:
+            return not_found("Subscription not found.")
+
+        serializer = DetectedSubscriptionSerializer(sub)
+        return success(serializer.data)
+
+
+@method_decorator(csrf_exempt, name="dispatch")
+class SubscriptionConfirmView(APIView):
+    """
+    PATCH /api/v1/accounts/subscriptions/{id}/confirm/
+    Confirm a detected subscription as active (user acknowledges it).
+    """
+
+    def patch(self, request, pk: int):
+        user, err = bearer_auth(request)
+        if err:
+            return err
+
+        try:
+            sub = DetectedSubscription.objects.get(pk=pk, user=user)
+        except DetectedSubscription.DoesNotExist:
+            return not_found("Subscription not found.")
+
+        if sub.status != DetectedSubscription.Status.DETECTED:
+            from credit_clear.utils.response import error, CONFLICT
+            return error(
+                f"Subscription is already '{sub.status}'.",
+                code=CONFLICT,
+                status=409,
+            )
+
+        sub.status = DetectedSubscription.Status.ACTIVE
+        sub.save(update_fields=["status"])
+
+        serializer = DetectedSubscriptionSerializer(sub)
+        return success(serializer.data)
+
+
+@method_decorator(csrf_exempt, name="dispatch")
+class SubscriptionDismissView(APIView):
+    """
+    PATCH /api/v1/accounts/subscriptions/{id}/dismiss/
+    Dismiss a detected subscription (false positive).
+    """
+
+    def patch(self, request, pk: int):
+        user, err = bearer_auth(request)
+        if err:
+            return err
+
+        try:
+            sub = DetectedSubscription.objects.get(pk=pk, user=user)
+        except DetectedSubscription.DoesNotExist:
+            return not_found("Subscription not found.")
+
+        if sub.status != DetectedSubscription.Status.DETECTED:
+            from credit_clear.utils.response import error, CONFLICT
+            return error(
+                f"Only detected subscriptions can be dismissed.",
+                code=CONFLICT,
+                status=409,
+            )
+
+        sub.status = DetectedSubscription.Status.EXPIRED
+        sub.save(update_fields=["status"])
+
+        serializer = DetectedSubscriptionSerializer(sub)
+        return success(serializer.data)
+
+
+@method_decorator(csrf_exempt, name="dispatch")
+class SubscriptionCreateManualView(APIView):
+    """
+    POST /api/v1/accounts/subscriptions/manual/
+    Manually add a subscription the user wants to track.
+    """
+
+    def post(self, request):
+        user, err = bearer_auth(request)
+        if err:
+            return err
+
+        serializer = ManualSubscriptionSerializer(data=request.data)
+        if not serializer.is_valid():
+            return validation_error(serializer.errors)
+
+        data = serializer.validated_data
+
+        # Validate account ownership if provided
+        account_id = data.get("account")
+        if account_id:
+            if not LinkedAccount.objects.filter(pk=account_id, user=user).exists():
+                return not_found("Linked account not found.")
+
+        sub = DetectedSubscription.objects.create(
+            user=user,
+            merchant_name=data["merchant_name"],
+            amount=data["amount"],
+            frequency=data["frequency"],
+            category=data.get("category", ""),
+            next_charge_date=data.get("next_charge_date"),
+            account_id=account_id,
+            notes=data.get("notes", ""),
+            status=DetectedSubscription.Status.ACTIVE,
+            is_manual=True,
+            confidence_score=1.00,
+        )
+
+        result = DetectedSubscriptionSerializer(sub)
+        return created(result.data)
+
+
+@method_decorator(csrf_exempt, name="dispatch")
+class SubscriptionDetectView(APIView):
+    """
+    POST /api/v1/accounts/subscriptions/detect/
+    Trigger subscription detection scan across user's transactions.
+    """
+
+    def post(self, request):
+        user, err = bearer_auth(request)
+        if err:
+            return err
+
+        stats = detect_subscriptions(user)
+
+        serializer = SubscriptionDetectionResultSerializer(stats)
+        return success(serializer.data)
+
+
+class SubscriptionSummaryView(APIView):
+    """
+    GET /api/v1/accounts/subscriptions/summary/
+    Overview of subscription costs.
+    """
+
+    def get(self, request):
+        user, err = bearer_auth(request)
+        if err:
+            return err
+
+        subs = DetectedSubscription.objects.filter(user=user).select_related("account")
+
+        active = subs.filter(status=DetectedSubscription.Status.ACTIVE)
+        detected = subs.filter(status=DetectedSubscription.Status.DETECTED)
+
+        total_annual = active.aggregate(t=Sum("annual_cost"))["t"] or 0
+        monthly_cost = round(total_annual / 12, 2) if total_annual else 0
+
+        recently_detected = detected.order_by("-created_at")[:5]
+
+        data = {
+            "total_active": active.count(),
+            "total_detected": detected.count(),
+            "monthly_cost": monthly_cost,
+            "annual_cost": total_annual,
+            "recently_detected": DetectedSubscriptionListSerializer(
+                recently_detected, many=True,
+            ).data,
+        }
+        serializer = SubscriptionSummarySerializer(data)
+        return success(serializer.data)
+
+
+# ╔══════════════════════════════════════════════════════════════════════════╗
+# ║  NET WORTH                                                               ║
+# ╚══════════════════════════════════════════════════════════════════════════╝
+
+
+@method_decorator(csrf_exempt, name="dispatch")
+class NetWorthSnapshotCreateView(APIView):
+    """
+    POST /api/v1/accounts/net-worth/snapshot/
+    Take a point-in-time snapshot of the user's net worth from linked accounts.
+    """
+
+    def post(self, request):
+        user, err = bearer_auth(request)
+        if err:
+            return err
+
+        from decimal import Decimal
+
+        accounts = LinkedAccount.objects.filter(
+            user=user, status=LinkedAccount.LinkStatus.ACTIVE,
+        )
+
+        asset_types = {
+            LinkedAccount.AccountType.BANK,
+            LinkedAccount.AccountType.INVESTMENT,
+        }
+
+        total_assets = Decimal("0")
+        total_liabilities = Decimal("0")
+        breakdown = {}
+
+        for acct in accounts:
+            entry = {
+                "name": acct.display_name,
+                "type": acct.account_type,
+                "balance": str(acct.balance),
+            }
+            breakdown[str(acct.pk)] = entry
+
+            if acct.account_type in asset_types:
+                total_assets += acct.balance
+            else:
+                total_liabilities += abs(acct.balance)
+
+        today = timezone.now().date()
+        snapshot, _created = NetWorthSnapshot.objects.update_or_create(
+            user=user,
+            snapshot_date=today,
+            defaults={
+                "total_assets": total_assets,
+                "total_liabilities": total_liabilities,
+                "net_worth": total_assets - total_liabilities,
+                "breakdown": breakdown,
+            },
+        )
+
+        return created(NetWorthSnapshotSerializer(snapshot).data)
+
+
+class NetWorthHistoryView(APIView):
+    """
+    GET /api/v1/accounts/net-worth/history/
+    Query params: months (default 12)
+    """
+
+    def get(self, request):
+        user, err = bearer_auth(request)
+        if err:
+            return err
+
+        months = int(request.query_params.get("months", 12))
+        months = min(months, 60)
+
+        cutoff = timezone.now().date() - timedelta(days=months * 30)
+        snapshots = (
+            NetWorthSnapshot.objects
+            .filter(user=user, snapshot_date__gte=cutoff)
+            .order_by("snapshot_date")
+        )
+        serializer = NetWorthSnapshotSerializer(snapshots, many=True)
+        return success(serializer.data)
+
+
+class NetWorthSummaryView(APIView):
+    """
+    GET /api/v1/accounts/net-worth/summary/
+    Current net worth with 30-day change.
+    """
+
+    def get(self, request):
+        user, err = bearer_auth(request)
+        if err:
+            return err
+
+        from decimal import Decimal
+
+        latest = (
+            NetWorthSnapshot.objects
+            .filter(user=user)
+            .order_by("-snapshot_date")
+            .first()
+        )
+
+        if not latest:
+            return not_found("No net worth snapshots found. Create one first.")
+
+        thirty_days_ago = latest.snapshot_date - timedelta(days=30)
+        previous = (
+            NetWorthSnapshot.objects
+            .filter(user=user, snapshot_date__lte=thirty_days_ago)
+            .order_by("-snapshot_date")
+            .first()
+        )
+
+        previous_nw = previous.net_worth if previous else latest.net_worth
+        change_30d = latest.net_worth - previous_nw
+        change_pct = (
+            round(float(change_30d / abs(previous_nw) * 100), 2)
+            if previous_nw != 0
+            else 0.0
+        )
+
+        data = {
+            "current_net_worth": latest.net_worth,
+            "total_assets": latest.total_assets,
+            "total_liabilities": latest.total_liabilities,
+            "change_30d": change_30d,
+            "change_percent_30d": change_pct,
+            "breakdown": latest.breakdown,
+        }
+        serializer = NetWorthSummarySerializer(data)
         return success(serializer.data)

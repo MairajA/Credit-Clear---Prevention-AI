@@ -1,5 +1,9 @@
 from django.urls import path
 
+from .views import CreditScoreCreateView
+from .views import CreditScoreLatestView
+from .views import CreditScoreListView
+from .views import CreditScoreSummaryView
 from .views import RiskAlertAcknowledgeView
 from .views import RiskAlertDetailView
 from .views import RiskAlertListView
@@ -19,6 +23,11 @@ urlpatterns = [
     path("alerts/", RiskAlertListView.as_view(), name="alert_list"),
     path("alerts/<int:pk>/", RiskAlertDetailView.as_view(), name="alert_detail"),
     path("alerts/<int:pk>/acknowledge/", RiskAlertAcknowledgeView.as_view(), name="alert_acknowledge"),
+    # Credit Scores
+    path("credit-scores/", CreditScoreListView.as_view(), name="credit_score_list"),
+    path("credit-scores/latest/", CreditScoreLatestView.as_view(), name="credit_score_latest"),
+    path("credit-scores/summary/", CreditScoreSummaryView.as_view(), name="credit_score_summary"),
+    path("credit-scores/record/", CreditScoreCreateView.as_view(), name="credit_score_create"),
     # Dashboard
     path("dashboard/", RiskDashboardView.as_view(), name="dashboard"),
 ]

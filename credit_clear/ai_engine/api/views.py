@@ -20,6 +20,7 @@ from .serializers import CreditReportPullDetailSerializer
 from .serializers import CreditReportPullRequestSerializer
 from .serializers import CreditReportPullSerializer
 from .serializers import RecoveryPlanGenerateSerializer
+from .serializers import RecoveryPlanProgressSerializer
 from .serializers import RecoveryPlanSerializer
 from .serializers import RecoveryPlanUpdateSerializer
 
@@ -309,7 +310,8 @@ class RecoveryPlanGenerateView(APIView):
             user=user,
             analysis=analysis,
             duration_days=90,
-            status=RecoveryPlan.PlanStatus.ACTIVE,
+            status=RecoveryPlan.PlanStatus.PENDING_AUTH,
+            risk_percent=76.0,  # placeholder — computed by AI model in production
             plan_data={
                 "month_1": {
                     "title": "Foundation",
@@ -336,6 +338,24 @@ class RecoveryPlanGenerateView(APIView):
                     ],
                 },
             },
+            recommendations=[
+                {
+                    "title": "Dispute BMR Coverage error",
+                    "description": "Incorrect reporting found — file dispute with Equifax",
+                    "priority": "high",
+                },
+                {
+                    "title": "Negotiate collection account",
+                    "description": "Contact creditor for pay-for-delete agreement",
+                    "priority": "high",
+                },
+                {
+                    "title": "Reduce credit utilization",
+                    "description": "Pay down cards to below 30% utilization",
+                    "priority": "medium",
+                },
+            ],
+            progress_percent=100,
             generated_by_model="rpg-v1.0.0",
         )
 
@@ -343,3 +363,100 @@ class RecoveryPlanGenerateView(APIView):
 
         result = RecoveryPlanSerializer(plan)
         return created(result.data)
+
+
+@method_decorator(csrf_exempt, name="dispatch")
+class RecoveryPlanAuthorizeView(APIView):
+    """
+    POST /api/v1/ai-engine/recovery-plans/{id}/authorize/
+    User authorizes AI to act on their behalf for this plan.
+    Maps to the "Authorize AI to Action on your Behalf" screen.
+    """
+
+    def post(self, request, pk: int):
+        user, err = bearer_auth(request)
+        if err:
+            return err
+
+        try:
+            plan = RecoveryPlan.objects.get(pk=pk, user=user)
+        except RecoveryPlan.DoesNotExist:
+            return not_found("Recovery plan not found.")
+
+        if plan.authorized:
+            return validation_error({"plan": "Plan is already authorized."})
+
+        if plan.status not in (
+            RecoveryPlan.PlanStatus.DRAFT,
+            RecoveryPlan.PlanStatus.PENDING_AUTH,
+        ):
+            return validation_error(
+                {"status": f"Cannot authorize a plan in '{plan.status}' status."},
+            )
+
+        from django.utils import timezone as tz
+        plan.authorized = True
+        plan.authorized_at = tz.now()
+        plan.save(update_fields=["authorized", "authorized_at", "updated_at"])
+
+        serializer = RecoveryPlanSerializer(plan)
+        return success(serializer.data)
+
+
+@method_decorator(csrf_exempt, name="dispatch")
+class RecoveryPlanActivateView(APIView):
+    """
+    POST /api/v1/ai-engine/recovery-plans/{id}/activate/
+    Activate the plan after authorization.
+    Maps to the "AI Intervention Plan Activated" screen.
+    """
+
+    def post(self, request, pk: int):
+        user, err = bearer_auth(request)
+        if err:
+            return err
+
+        try:
+            plan = RecoveryPlan.objects.get(pk=pk, user=user)
+        except RecoveryPlan.DoesNotExist:
+            return not_found("Recovery plan not found.")
+
+        if not plan.authorized:
+            return validation_error({"plan": "Plan must be authorized before activation."})
+
+        if plan.status == RecoveryPlan.PlanStatus.ACTIVE:
+            return validation_error({"plan": "Plan is already active."})
+
+        from django.utils import timezone as tz
+        plan.status = RecoveryPlan.PlanStatus.ACTIVE
+        plan.activated_at = tz.now()
+        plan.save(update_fields=["status", "activated_at", "updated_at"])
+
+        serializer = RecoveryPlanSerializer(plan)
+        return success(serializer.data)
+
+
+class RecoveryPlanProgressView(APIView):
+    """
+    GET /api/v1/ai-engine/recovery-plans/{id}/progress/
+    Poll generation progress for the "Analyzing Data, Generating Plan" loading screen.
+    """
+
+    def get(self, request, pk: int):
+        user, err = bearer_auth(request)
+        if err:
+            return err
+
+        try:
+            plan = RecoveryPlan.objects.get(pk=pk, user=user)
+        except RecoveryPlan.DoesNotExist:
+            return not_found("Recovery plan not found.")
+
+        data = {
+            "plan_id": plan.pk,
+            "status": plan.status,
+            "progress_percent": plan.progress_percent,
+            "is_ready": plan.status != RecoveryPlan.PlanStatus.GENERATING,
+        }
+        serializer = RecoveryPlanProgressSerializer(data)
+        return success(serializer.data)

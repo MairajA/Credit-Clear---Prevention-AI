@@ -439,3 +439,263 @@ class PasswordResetConfirmView(APIView):
         if not is_reset:
             return error("Invalid reset token.", code=VALIDATION_ERROR, status=400)
         return success({"detail": "Password reset successful."})
+
+
+# ╔══════════════════════════════════════════════════════════════════════════╗
+# ║  SHARED ACCESS / COUPLES                                                 ║
+# ╚══════════════════════════════════════════════════════════════════════════╝
+
+from credit_clear.users.models import SharedAccess
+from credit_clear.users.api.serializers import SharedAccessInviteSerializer
+from credit_clear.users.api.serializers import SharedAccessListSerializer
+from credit_clear.users.api.serializers import SharedAccessSerializer
+
+
+@method_decorator(csrf_exempt, name="dispatch")
+class SharedAccessListView(APIView):
+    """
+    GET  /api/v1/users/shared/
+    POST /api/v1/users/shared/     (invite a partner)
+
+    GET returns both sent and received invitations.
+    """
+
+    def get(self, request):
+        user, err_resp = bearer_auth(request)
+        if err_resp:
+            return err_resp
+
+        from django.db.models import Q
+
+        qs = (
+            SharedAccess.objects
+            .filter(Q(owner=user) | Q(partner=user))
+            .select_related("owner")
+            .order_by("-invited_at")
+        )
+
+        status_filter = request.query_params.get("status")
+        if status_filter:
+            qs = qs.filter(status=status_filter)
+
+        serializer = SharedAccessListSerializer(qs[:50], many=True)
+        return success(serializer.data)
+
+    def post(self, request):
+        user, err_resp = bearer_auth(request)
+        if err_resp:
+            return err_resp
+
+        serializer = SharedAccessInviteSerializer(data=request.data)
+        if not serializer.is_valid():
+            return validation_error(serializer.errors)
+
+        partner_email = serializer.validated_data["partner_email"]
+
+        if partner_email == user.email:
+            return validation_error({"partner_email": "Cannot share with yourself."})
+
+        # Check for existing pending/accepted invite
+        existing = SharedAccess.objects.filter(
+            owner=user,
+            partner_email=partner_email,
+            status__in=[SharedAccess.Status.PENDING, SharedAccess.Status.ACCEPTED],
+        ).exists()
+        if existing:
+            from credit_clear.utils.response import conflict
+            return conflict("An active invitation already exists for this email.")
+
+        # Resolve partner user if they exist
+        User = get_user_model()
+        try:
+            partner_user = User.objects.get(email=partner_email)
+        except User.DoesNotExist:
+            partner_user = None
+
+        shared = SharedAccess.objects.create(
+            owner=user,
+            partner=partner_user,
+            partner_email=partner_email,
+            nickname=serializer.validated_data.get("nickname", ""),
+            permission=serializer.validated_data["permission"],
+            share_budgets=serializer.validated_data["share_budgets"],
+            share_savings=serializer.validated_data["share_savings"],
+            share_accounts=serializer.validated_data["share_accounts"],
+            share_credit_score=serializer.validated_data["share_credit_score"],
+        )
+
+        return created(SharedAccessSerializer(shared).data)
+
+
+@method_decorator(csrf_exempt, name="dispatch")
+class SharedAccessDetailView(APIView):
+    """
+    GET    /api/v1/users/shared/{id}/
+    PATCH  /api/v1/users/shared/{id}/   (update permissions)
+    """
+
+    def get(self, request, pk: int):
+        user, err_resp = bearer_auth(request)
+        if err_resp:
+            return err_resp
+
+        from django.db.models import Q
+
+        try:
+            shared = (
+                SharedAccess.objects
+                .select_related("owner")
+                .get(pk=pk)
+            )
+        except SharedAccess.DoesNotExist:
+            return not_found("Shared access not found.")
+
+        if shared.owner != user and shared.partner != user:
+            return not_found("Shared access not found.")
+
+        return success(SharedAccessSerializer(shared).data)
+
+    def patch(self, request, pk: int):
+        user, err_resp = bearer_auth(request)
+        if err_resp:
+            return err_resp
+
+        try:
+            shared = SharedAccess.objects.get(pk=pk, owner=user)
+        except SharedAccess.DoesNotExist:
+            return not_found("Shared access not found.")
+
+        serializer = SharedAccessSerializer(shared, data=request.data, partial=True)
+        if not serializer.is_valid():
+            return validation_error(serializer.errors)
+
+        serializer.save()
+        return success(serializer.data)
+
+
+@method_decorator(csrf_exempt, name="dispatch")
+class SharedAccessAcceptView(APIView):
+    """
+    POST /api/v1/users/shared/{id}/accept/
+    Partner accepts the invitation.
+    """
+
+    def post(self, request, pk: int):
+        user, err_resp = bearer_auth(request)
+        if err_resp:
+            return err_resp
+
+        try:
+            shared = SharedAccess.objects.get(pk=pk, partner=user)
+        except SharedAccess.DoesNotExist:
+            # Also try matching by partner_email
+            try:
+                shared = SharedAccess.objects.get(pk=pk, partner_email=user.email)
+            except SharedAccess.DoesNotExist:
+                return not_found("Invitation not found.")
+
+        if shared.status != SharedAccess.Status.PENDING:
+            return validation_error({"status": "Invitation is no longer pending."})
+
+        shared.status = SharedAccess.Status.ACCEPTED
+        shared.partner = user
+        shared.accepted_at = timezone.now()
+        shared.save(update_fields=["status", "partner", "accepted_at"])
+
+        return success(SharedAccessSerializer(shared).data)
+
+
+@method_decorator(csrf_exempt, name="dispatch")
+class SharedAccessDeclineView(APIView):
+    """
+    POST /api/v1/users/shared/{id}/decline/
+    Partner declines the invitation.
+    """
+
+    def post(self, request, pk: int):
+        user, err_resp = bearer_auth(request)
+        if err_resp:
+            return err_resp
+
+        try:
+            shared = SharedAccess.objects.get(pk=pk, partner_email=user.email)
+        except SharedAccess.DoesNotExist:
+            return not_found("Invitation not found.")
+
+        if shared.status != SharedAccess.Status.PENDING:
+            return validation_error({"status": "Invitation is no longer pending."})
+
+        shared.status = SharedAccess.Status.DECLINED
+        shared.save(update_fields=["status"])
+
+        return success({"detail": "Invitation declined."})
+
+
+@method_decorator(csrf_exempt, name="dispatch")
+class SharedAccessRevokeView(APIView):
+    """
+    POST /api/v1/users/shared/{id}/revoke/
+    Owner revokes access.
+    """
+
+    def post(self, request, pk: int):
+        user, err_resp = bearer_auth(request)
+        if err_resp:
+            return err_resp
+
+        try:
+            shared = SharedAccess.objects.get(pk=pk, owner=user)
+        except SharedAccess.DoesNotExist:
+            return not_found("Shared access not found.")
+
+        if shared.status in (SharedAccess.Status.DECLINED, SharedAccess.Status.REVOKED):
+            return validation_error({"status": "Already inactive."})
+
+        shared.status = SharedAccess.Status.REVOKED
+        shared.revoked_at = timezone.now()
+        shared.save(update_fields=["status", "revoked_at"])
+
+        return success({"detail": "Access revoked."})
+
+
+# ╔══════════════════════════════════════════════════════════════════════════╗
+# ║  APP SETTINGS                                                            ║
+# ╚══════════════════════════════════════════════════════════════════════════╝
+
+from credit_clear.users.models import UserAppSettings
+from credit_clear.users.api.serializers import UserAppSettingsSerializer
+
+
+@method_decorator(csrf_exempt, name="dispatch")
+class AppSettingsView(APIView):
+    """
+    GET  /api/v1/users/settings/
+    PATCH /api/v1/users/settings/
+
+    Get or update user app settings (push, dark mode, AI automation, etc.)
+    Auto-creates settings on first GET if they don't exist.
+    """
+
+    def get(self, request):
+        user, err_resp = bearer_auth(request)
+        if err_resp:
+            return err_resp
+
+        settings_obj, _ = UserAppSettings.objects.get_or_create(user=user)
+        serializer = UserAppSettingsSerializer(settings_obj)
+        return success(serializer.data)
+
+    def patch(self, request):
+        user, err_resp = bearer_auth(request)
+        if err_resp:
+            return err_resp
+
+        settings_obj, _ = UserAppSettings.objects.get_or_create(user=user)
+        serializer = UserAppSettingsSerializer(
+            settings_obj, data=request.data, partial=True,
+        )
+        if not serializer.is_valid():
+            return validation_error(serializer.errors)
+
+        serializer.save()
+        return success(serializer.data)

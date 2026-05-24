@@ -80,11 +80,24 @@ class RecoveryPlanSerializer(serializers.ModelSerializer):
             "duration_days",
             "status",
             "plan_data",
+            "risk_percent",
+            "recommendations",
+            "authorized",
+            "authorized_at",
+            "activated_at",
+            "progress_percent",
             "generated_by_model",
             "created_at",
             "updated_at",
         ]
         read_only_fields = fields
+
+
+class RecoveryPlanProgressSerializer(serializers.Serializer):
+    plan_id = serializers.IntegerField()
+    status = serializers.CharField()
+    progress_percent = serializers.IntegerField()
+    is_ready = serializers.BooleanField()
 
 
 class RecoveryPlanGenerateSerializer(serializers.Serializer):

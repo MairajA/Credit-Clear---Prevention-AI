@@ -16,6 +16,64 @@ class RiskScoreSnapshot(models.Model):
         indexes = [models.Index(fields=["user", "evaluated_at"])]
 
 
+class CreditScore(models.Model):
+    """
+    Point-in-time credit score record from a bureau or internal estimate.
+    Supports the Home screen score display, trend tracking, and widgets.
+    """
+
+    class Source(models.TextChoices):
+        EXPERIAN = "experian", "Experian"
+        EQUIFAX = "equifax", "Equifax"
+        TRANSUNION = "transunion", "TransUnion"
+        VANTAGE = "vantage", "VantageScore"
+        INTERNAL = "internal", "Internal Estimate"
+
+    class Rating(models.TextChoices):
+        EXCELLENT = "excellent", "Excellent"
+        GOOD = "good", "Good"
+        FAIR = "fair", "Fair"
+        POOR = "poor", "Poor"
+        VERY_POOR = "very_poor", "Very Poor"
+
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="credit_scores",
+    )
+    score = models.PositiveSmallIntegerField(db_index=True)
+    source = models.CharField(max_length=20, choices=Source.choices, db_index=True)
+    rating = models.CharField(max_length=20, choices=Rating.choices)
+    score_change = models.SmallIntegerField(
+        default=0,
+        help_text="Change from previous score of same source",
+    )
+    factors = models.JSONField(
+        default=list,
+        blank=True,
+        help_text="Key factors affecting the score",
+    )
+    fetched_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        indexes = [
+            models.Index(fields=["user", "source", "fetched_at"]),
+        ]
+        ordering = ["-fetched_at"]
+
+    @staticmethod
+    def compute_rating(score: int) -> str:
+        if score >= 750:
+            return CreditScore.Rating.EXCELLENT
+        if score >= 700:
+            return CreditScore.Rating.GOOD
+        if score >= 650:
+            return CreditScore.Rating.FAIR
+        if score >= 550:
+            return CreditScore.Rating.POOR
+        return CreditScore.Rating.VERY_POOR
+
+
 class RiskAlert(models.Model):
     class AlertStatus(models.TextChoices):
         OPEN = "open", "Open"

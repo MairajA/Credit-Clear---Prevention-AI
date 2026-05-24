@@ -50,6 +50,9 @@ class CreditAnalysis(models.Model):
 
 class RecoveryPlan(models.Model):
     class PlanStatus(models.TextChoices):
+        GENERATING = "generating", "Generating"
+        DRAFT = "draft", "Draft"
+        PENDING_AUTH = "pending_auth", "Pending Authorization"
         ACTIVE = "active", "Active"
         COMPLETED = "completed", "Completed"
         ARCHIVED = "archived", "Archived"
@@ -57,8 +60,30 @@ class RecoveryPlan(models.Model):
     user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="recovery_plans")
     analysis = models.ForeignKey(CreditAnalysis, on_delete=models.SET_NULL, null=True, blank=True)
     duration_days = models.PositiveIntegerField(default=90)
-    status = models.CharField(max_length=20, choices=PlanStatus.choices, default=PlanStatus.ACTIVE, db_index=True)
+    status = models.CharField(max_length=20, choices=PlanStatus.choices, default=PlanStatus.GENERATING, db_index=True)
     plan_data = models.JSONField(default=dict, blank=True)
+    risk_percent = models.DecimalField(
+        max_digits=5,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        help_text="Overall risk percentage shown on the intervention plan screen",
+    )
+    recommendations = models.JSONField(
+        default=list,
+        blank=True,
+        help_text="Structured list of recommendation dicts with title, description, priority",
+    )
+    authorized = models.BooleanField(
+        default=False,
+        help_text="Whether user has authorized AI to act on their behalf",
+    )
+    authorized_at = models.DateTimeField(null=True, blank=True)
+    activated_at = models.DateTimeField(null=True, blank=True)
     generated_by_model = models.CharField(max_length=50)
+    progress_percent = models.PositiveSmallIntegerField(
+        default=0,
+        help_text="Generation progress 0-100 for polling",
+    )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)

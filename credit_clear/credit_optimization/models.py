@@ -228,3 +228,83 @@ class BillNegotiationResult(models.Model):
     completed_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
+
+
+class CancellationRequest(models.Model):
+    """
+    Concierge-assisted subscription cancellation workflow.
+    User requests cancellation, system/agent processes it.
+    """
+
+    class Status(models.TextChoices):
+        REQUESTED = "requested", "Requested"
+        IN_PROGRESS = "in_progress", "In Progress"
+        CONTACTING_PROVIDER = "contacting_provider", "Contacting Provider"
+        PENDING_CONFIRMATION = "pending_confirmation", "Pending Confirmation"
+        CANCELLED = "cancelled", "Cancelled"
+        FAILED = "failed", "Failed"
+        WITHDRAWN = "withdrawn", "Withdrawn"
+
+    class CancelReason(models.TextChoices):
+        TOO_EXPENSIVE = "too_expensive", "Too Expensive"
+        NOT_USING = "not_using", "Not Using"
+        FOUND_ALTERNATIVE = "found_alternative", "Found Better Alternative"
+        DUPLICATE = "duplicate", "Duplicate Service"
+        POOR_SERVICE = "poor_service", "Poor Service"
+        OTHER = "other", "Other"
+
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="cancellation_requests",
+    )
+    subscription = models.ForeignKey(
+        "accounts.DetectedSubscription",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="cancellation_requests",
+    )
+    provider_name = models.CharField(max_length=255)
+    account_identifier = models.CharField(
+        max_length=255,
+        blank=True,
+        help_text="Account/username at the provider to identify the subscription",
+    )
+    cancel_reason = models.CharField(
+        max_length=30,
+        choices=CancelReason.choices,
+        default=CancelReason.NOT_USING,
+    )
+    cancel_reason_detail = models.TextField(blank=True)
+    monthly_amount = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+    annual_savings = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=0,
+        help_text="Projected annual savings from cancellation",
+    )
+    status = models.CharField(
+        max_length=30,
+        choices=Status.choices,
+        default=Status.REQUESTED,
+        db_index=True,
+    )
+    assigned_agent = models.CharField(max_length=255, blank=True)
+    agent_notes = models.TextField(blank=True)
+    confirmation_number = models.CharField(max_length=255, blank=True)
+    confirmation_document_url = models.URLField(blank=True)
+    effective_date = models.DateField(
+        null=True,
+        blank=True,
+        help_text="Date the cancellation takes effect",
+    )
+    requested_at = models.DateTimeField(auto_now_add=True)
+    completed_at = models.DateTimeField(null=True, blank=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        indexes = [
+            models.Index(fields=["user", "status"]),
+            models.Index(fields=["status", "requested_at"]),
+        ]
