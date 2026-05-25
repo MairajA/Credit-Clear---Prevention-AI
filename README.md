@@ -1,77 +1,106 @@
-# Credit Clear
+﻿# Credit Clear - Frontend and Backend
 
-Behold My Awesome Project!
+This repository contains both the React Native Expo frontend and the Django backend.
 
-[![Built with Cookiecutter Django](https://img.shields.io/badge/built%20with-Cookiecutter%20Django-ff69b4.svg?logo=cookiecutter)](https://github.com/cookiecutter/cookiecutter-django/)
-[![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
+## Tech Stack
 
-License: MIT
+- Expo SDK 54
+- React Native 0.81
+- TypeScript
+- Expo Router
 
-## Settings
+## Prerequisites
 
-Moved to [settings](https://cookiecutter-django.readthedocs.io/en/latest/1-getting-started/settings.html).
+Install the following before running the app:
 
-## Basic Commands
+- Node.js 18 LTS or 20 LTS
+- npm (comes with Node.js)
+- Expo Go app on your phone (Android/iOS), or Android Studio / Xcode simulator
 
-### Setting Up Your Users
-
-- To create a **normal user account**, just go to Sign Up and fill out the form. Once you submit it, you'll see a "Verify Your E-mail Address" page. Go to your console to see a simulated email verification message. Copy the link into your browser. Now the user's email should be verified and ready to go.
-
-- To create a **superuser account**, use this command:
-
-      uv run python manage.py createsuperuser
-
-For convenience, you can keep your normal user logged in on Chrome and your superuser logged in on Firefox (or similar), so that you can see how the site behaves for both kinds of users.
-
-### Type checks
-
-Running type checks with mypy:
-
-    uv run mypy credit_clear
-
-### Test coverage
-
-To run the tests, check your test coverage, and generate an HTML coverage report:
-
-    uv run coverage run -m pytest
-    uv run coverage html
-    uv run open htmlcov/index.html
-
-#### Running tests with pytest
-
-    uv run pytest
-
-### Live reloading and Sass CSS compilation
-
-Moved to [Live reloading and SASS compilation](https://cookiecutter-django.readthedocs.io/en/latest/2-local-development/developing-locally.html#using-webpack-or-gulp).
-
-### Celery
-
-This app comes with Celery.
-
-To run a celery worker:
+Check versions:
 
 ```bash
-cd credit_clear
-uv run celery -A config.celery_app worker -l info
+node -v
+npm -v
 ```
 
-Please note: For Celery's import magic to work, it is important _where_ the celery commands are run. If you are in the same folder with _manage.py_, you should be right.
+## Setup
 
-To run [periodic tasks](https://docs.celeryq.dev/en/stable/userguide/periodic-tasks.html), you'll need to start the celery beat scheduler service. You can start it as a standalone process:
+1. Clone the repository:
 
 ```bash
-cd credit_clear
-uv run celery -A config.celery_app beat
+git clone https://github.com/MairajA/Credit-Clear---Prevention-AI.git
+cd Credit-Clear---Prevention-AI
 ```
 
-or you can embed the beat service inside a worker with the `-B` option (not recommended for production use):
+2. Install dependencies:
 
 ```bash
-cd credit_clear
-uv run celery -A config.celery_app worker -B -l info
+npm install
 ```
 
-## Deployment
+## Run the App
 
-The following details how to deploy this application.
+Start Expo dev server:
+
+```bash
+npm run start
+```
+
+Then choose one of the following:
+
+- Press `a` for Android emulator
+- Press `i` for iOS simulator (macOS only)
+- Press `w` for web
+- Scan the QR code in terminal using Expo Go on your phone
+
+You can also run target-specific commands directly:
+
+```bash
+npm run android
+npm run ios
+npm run web
+```
+
+## Lint
+
+```bash
+npm run lint
+```
+
+## Project Structure
+
+- `app/`: Expo Router screens and navigation routes
+- `components/`: Shared UI and screen components
+- `constants/`: Theme and constant values
+- `hooks/`: Reusable hooks
+
+## Troubleshooting
+
+- If Metro cache causes issues:
+
+```bash
+npx expo start -c
+```
+
+- If dependency install fails, remove lockfile and reinstall:
+
+PowerShell:
+
+```powershell
+Remove-Item -Recurse -Force node_modules
+Remove-Item -Force package-lock.json
+npm install
+```
+
+macOS/Linux:
+
+```bash
+rm -rf node_modules package-lock.json
+npm install
+```
+
+## Notes
+
+- This project is configured for cross-platform use (Android, iOS, and web).
+- For iOS simulator support, run on macOS with Xcode installed.
