@@ -272,3 +272,4 @@ dump.rdb
 credit_clear/media/
 
 .pytest_cache/
+.env
