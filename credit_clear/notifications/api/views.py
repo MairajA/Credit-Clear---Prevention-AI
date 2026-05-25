@@ -5,6 +5,9 @@ import logging
 from django.utils import timezone
 from django.utils.decorators import method_decorator
 from django.views.decorators.csrf import csrf_exempt
+from drf_spectacular.utils import OpenApiParameter
+from drf_spectacular.utils import OpenApiResponse
+from drf_spectacular.utils import extend_schema
 from rest_framework.views import APIView
 
 from credit_clear.accounts.models import LinkedAccount
@@ -39,14 +42,23 @@ logger = logging.getLogger(__name__)
 
 
 class NotificationListView(APIView):
-    """
-    GET /api/v1/notifications/
-    List user notifications.
+    """List notifications. category matches Notifications-screen tabs (alert/ai_action/bill/subscription)."""
 
-    Query params: channel, status, category
-    category matches the UI tabs: alert, ai_action, bill, subscription, score_change, intervention, system
-    """
-
+    @extend_schema(
+        tags=["Notifications"],
+        summary="List notifications (filterable by tab)",
+        parameters=[
+            OpenApiParameter(name="channel", required=False, type=str),
+            OpenApiParameter(name="status", required=False, type=str),
+            OpenApiParameter(
+                name="category",
+                required=False,
+                type=str,
+                description="UI tab — alert / ai_action / bill / subscription / score_change / intervention / system",
+            ),
+        ],
+        responses={200: NotificationListSerializer(many=True)},
+    )
     def get(self, request):
         user, err = bearer_auth(request)
         if err:
@@ -71,10 +83,13 @@ class NotificationListView(APIView):
 
 
 class NotificationDetailView(APIView):
-    """
-    GET /api/v1/notifications/{id}/
-    """
+    """Single notification with full payload + deep-link metadata."""
 
+    @extend_schema(
+        tags=["Notifications"],
+        summary="Get a single notification",
+        responses={200: NotificationSerializer},
+    )
     def get(self, request, pk: int):
         user, err = bearer_auth(request)
         if err:
@@ -91,11 +106,12 @@ class NotificationDetailView(APIView):
 
 @method_decorator(csrf_exempt, name="dispatch")
 class NotificationMarkReadView(APIView):
-    """
-    PATCH /api/v1/notifications/{id}/read/
-    Mark a notification as read.
-    """
-
+    @extend_schema(
+        tags=["Notifications"],
+        summary="Mark a notification as read",
+        request=None,
+        responses={200: NotificationSerializer},
+    )
     def patch(self, request, pk: int):
         user, err = bearer_auth(request)
         if err:
@@ -116,11 +132,12 @@ class NotificationMarkReadView(APIView):
 
 @method_decorator(csrf_exempt, name="dispatch")
 class NotificationMarkAllReadView(APIView):
-    """
-    POST /api/v1/notifications/read-all/
-    Mark all sent notifications as read.
-    """
-
+    @extend_schema(
+        tags=["Notifications"],
+        summary="Mark all sent notifications as read (Notifications screen badge)",
+        request=None,
+        responses={200: OpenApiResponse(description="marked_read: integer count")},
+    )
     def post(self, request):
         user, err = bearer_auth(request)
         if err:
@@ -136,11 +153,11 @@ class NotificationMarkAllReadView(APIView):
 
 
 class UnreadCountView(APIView):
-    """
-    GET /api/v1/notifications/unread-count/
-    Get count of unread (sent but not read) notifications.
-    """
-
+    @extend_schema(
+        tags=["Notifications"],
+        summary="Unread notification count (bell icon badge)",
+        responses={200: UnreadCountSerializer},
+    )
     def get(self, request):
         user, err = bearer_auth(request)
         if err:
@@ -160,11 +177,11 @@ class UnreadCountView(APIView):
 
 
 class PreferenceListView(APIView):
-    """
-    GET /api/v1/notifications/preferences/
-    List notification preferences for all channels.
-    """
-
+    @extend_schema(
+        tags=["Notifications — Preferences"],
+        summary="List notification preferences for all channels",
+        responses={200: NotificationPreferenceSerializer(many=True)},
+    )
     def get(self, request):
         user, err = bearer_auth(request)
         if err:
@@ -183,13 +200,12 @@ class PreferenceListView(APIView):
 
 @method_decorator(csrf_exempt, name="dispatch")
 class PreferenceUpdateView(APIView):
-    """
-    PATCH /api/v1/notifications/preferences/{channel}/
-    Update preferences for a specific channel.
-
-    Body: any subset of preference fields.
-    """
-
+    @extend_schema(
+        tags=["Notifications — Preferences"],
+        summary="Update preferences for a specific channel",
+        request=NotificationPreferenceSerializer,
+        responses={200: NotificationPreferenceSerializer},
+    )
     def patch(self, request, channel: str):
         user, err = bearer_auth(request)
         if err:
@@ -218,13 +234,15 @@ class PreferenceUpdateView(APIView):
 
 @method_decorator(csrf_exempt, name="dispatch")
 class BalanceAlertRuleListView(APIView):
-    """
-    GET  /api/v1/notifications/balance-alerts/
-    POST /api/v1/notifications/balance-alerts/
-
-    Query params (GET): alert_type, is_enabled (true/false)
-    """
-
+    @extend_schema(
+        tags=["Notifications — Balance Alerts"],
+        summary="List balance alert rules",
+        parameters=[
+            OpenApiParameter(name="alert_type", required=False, type=str),
+            OpenApiParameter(name="is_enabled", required=False, type=bool),
+        ],
+        responses={200: BalanceAlertRuleSerializer(many=True)},
+    )
     def get(self, request):
         user, err = bearer_auth(request)
         if err:
@@ -250,6 +268,12 @@ class BalanceAlertRuleListView(APIView):
         serializer = BalanceAlertRuleSerializer(qs, many=True)
         return success(serializer.data)
 
+    @extend_schema(
+        tags=["Notifications — Balance Alerts"],
+        summary="Create a balance alert rule",
+        request=BalanceAlertRuleSerializer,
+        responses={201: BalanceAlertRuleSerializer},
+    )
     def post(self, request):
         user, err = bearer_auth(request)
         if err:
@@ -270,12 +294,11 @@ class BalanceAlertRuleListView(APIView):
 
 @method_decorator(csrf_exempt, name="dispatch")
 class BalanceAlertRuleDetailView(APIView):
-    """
-    GET    /api/v1/notifications/balance-alerts/{id}/
-    PATCH  /api/v1/notifications/balance-alerts/{id}/
-    DELETE /api/v1/notifications/balance-alerts/{id}/
-    """
-
+    @extend_schema(
+        tags=["Notifications — Balance Alerts"],
+        summary="Get a balance alert rule",
+        responses={200: BalanceAlertRuleSerializer},
+    )
     def get(self, request, pk: int):
         user, err = bearer_auth(request)
         if err:
@@ -293,6 +316,12 @@ class BalanceAlertRuleDetailView(APIView):
         serializer = BalanceAlertRuleSerializer(rule)
         return success(serializer.data)
 
+    @extend_schema(
+        tags=["Notifications — Balance Alerts"],
+        summary="Update a balance alert rule",
+        request=BalanceAlertRuleSerializer,
+        responses={200: BalanceAlertRuleSerializer},
+    )
     def patch(self, request, pk: int):
         user, err = bearer_auth(request)
         if err:
@@ -310,6 +339,11 @@ class BalanceAlertRuleDetailView(APIView):
         serializer.save()
         return success(serializer.data)
 
+    @extend_schema(
+        tags=["Notifications — Balance Alerts"],
+        summary="Delete a balance alert rule",
+        responses={204: None},
+    )
     def delete(self, request, pk: int):
         user, err = bearer_auth(request)
         if err:
@@ -326,11 +360,12 @@ class BalanceAlertRuleDetailView(APIView):
 
 @method_decorator(csrf_exempt, name="dispatch")
 class BalanceAlertEvaluateView(APIView):
-    """
-    POST /api/v1/notifications/balance-alerts/evaluate/
-    Manually trigger balance alert evaluation for the user.
-    """
-
+    @extend_schema(
+        tags=["Notifications — Balance Alerts"],
+        summary="Trigger evaluation of all enabled balance alert rules",
+        request=None,
+        responses={200: BalanceAlertEvaluationSerializer},
+    )
     def post(self, request):
         user, err = bearer_auth(request)
         if err:
@@ -348,13 +383,12 @@ class BalanceAlertEvaluateView(APIView):
 
 @method_decorator(csrf_exempt, name="dispatch")
 class OverdraftForecastView(APIView):
-    """
-    POST /api/v1/notifications/overdraft-forecast/
-    Generate a fresh overdraft risk forecast.
-
-    Query params: days (forecast window, default 7, max 30)
-    """
-
+    @extend_schema(
+        tags=["Notifications — Overdraft"],
+        summary="Generate an overdraft risk forecast (1-30 day window)",
+        request=None,
+        responses={200: OverdraftForecastSummarySerializer(many=True)},
+    )
     def post(self, request):
         user, err = bearer_auth(request)
         if err:
@@ -368,13 +402,15 @@ class OverdraftForecastView(APIView):
 
 
 class OverdraftForecastHistoryView(APIView):
-    """
-    GET /api/v1/notifications/overdraft-forecast/history/
-    Recent overdraft forecasts.
-
-    Query params: risk_level, account
-    """
-
+    @extend_schema(
+        tags=["Notifications — Overdraft"],
+        summary="Recent overdraft forecasts",
+        parameters=[
+            OpenApiParameter(name="risk_level", required=False, type=str),
+            OpenApiParameter(name="account", required=False, type=int),
+        ],
+        responses={200: OverdraftForecastSerializer(many=True)},
+    )
     def get(self, request):
         user, err = bearer_auth(request)
         if err:

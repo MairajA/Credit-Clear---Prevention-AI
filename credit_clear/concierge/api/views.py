@@ -6,6 +6,9 @@ from django.db.models import Count
 from django.utils import timezone
 from django.utils.decorators import method_decorator
 from django.views.decorators.csrf import csrf_exempt
+from drf_spectacular.utils import OpenApiParameter
+from drf_spectacular.utils import OpenApiResponse
+from drf_spectacular.utils import extend_schema
 from rest_framework.views import APIView
 
 from credit_clear.concierge.models import ConciergeTicket
@@ -27,13 +30,16 @@ logger = logging.getLogger(__name__)
 
 @method_decorator(csrf_exempt, name="dispatch")
 class TicketListView(APIView):
-    """
-    GET  /api/v1/concierge/
-    POST /api/v1/concierge/
-
-    Query params (GET): status, category, priority
-    """
-
+    @extend_schema(
+        tags=["Concierge — Tickets"],
+        summary="List the user's concierge tickets",
+        parameters=[
+            OpenApiParameter(name="status", required=False, type=str),
+            OpenApiParameter(name="category", required=False, type=str),
+            OpenApiParameter(name="priority", required=False, type=str),
+        ],
+        responses={200: ConciergeTicketListSerializer(many=True)},
+    )
     def get(self, request):
         user, err = bearer_auth(request)
         if err:
@@ -61,6 +67,12 @@ class TicketListView(APIView):
         serializer = ConciergeTicketListSerializer(qs[:50], many=True)
         return success(serializer.data)
 
+    @extend_schema(
+        tags=["Concierge — Tickets"],
+        summary="Open a new concierge ticket",
+        request=ConciergeTicketCreateSerializer,
+        responses={201: ConciergeTicketSerializer},
+    )
     def post(self, request):
         user, err = bearer_auth(request)
         if err:
@@ -86,10 +98,11 @@ class TicketListView(APIView):
 
 
 class TicketDetailView(APIView):
-    """
-    GET /api/v1/concierge/{id}/
-    """
-
+    @extend_schema(
+        tags=["Concierge — Tickets"],
+        summary="Get a ticket with its messages",
+        responses={200: ConciergeTicketSerializer},
+    )
     def get(self, request, pk: int):
         user, err = bearer_auth(request)
         if err:
@@ -115,11 +128,11 @@ class TicketDetailView(APIView):
 
 @method_decorator(csrf_exempt, name="dispatch")
 class TicketMessageListView(APIView):
-    """
-    GET  /api/v1/concierge/{ticket_id}/messages/
-    POST /api/v1/concierge/{ticket_id}/messages/
-    """
-
+    @extend_schema(
+        tags=["Concierge — Messages"],
+        summary="Read messages for a ticket",
+        responses={200: TicketMessageSerializer(many=True)},
+    )
     def get(self, request, ticket_id: int):
         user, err = bearer_auth(request)
         if err:
@@ -139,6 +152,12 @@ class TicketMessageListView(APIView):
         serializer = TicketMessageSerializer(messages, many=True)
         return success(serializer.data)
 
+    @extend_schema(
+        tags=["Concierge — Messages"],
+        summary="Post a message to a ticket",
+        request=TicketMessageCreateSerializer,
+        responses={201: TicketMessageSerializer},
+    )
     def post(self, request, ticket_id: int):
         user, err = bearer_auth(request)
         if err:
@@ -177,11 +196,12 @@ class TicketMessageListView(APIView):
 
 @method_decorator(csrf_exempt, name="dispatch")
 class TicketCloseView(APIView):
-    """
-    POST /api/v1/concierge/{id}/close/
-    User closes their own ticket.
-    """
-
+    @extend_schema(
+        tags=["Concierge — Tickets"],
+        summary="Close a ticket",
+        request=None,
+        responses={200: OpenApiResponse(description="detail: 'Ticket closed.'")},
+    )
     def post(self, request, pk: int):
         user, err = bearer_auth(request)
         if err:
@@ -208,11 +228,11 @@ class TicketCloseView(APIView):
 
 
 class TicketSummaryView(APIView):
-    """
-    GET /api/v1/concierge/summary/
-    Overview of user's concierge tickets.
-    """
-
+    @extend_schema(
+        tags=["Concierge — Tickets"],
+        summary="Aggregate counts + total savings from resolved tickets",
+        responses={200: OpenApiResponse(description="total_tickets + open_tickets + resolved_tickets + total_savings")},
+    )
     def get(self, request):
         user, err = bearer_auth(request)
         if err:

@@ -4,6 +4,8 @@ import logging
 
 from django.utils.decorators import method_decorator
 from django.views.decorators.csrf import csrf_exempt
+from drf_spectacular.utils import OpenApiParameter
+from drf_spectacular.utils import extend_schema
 from rest_framework.views import APIView
 
 from credit_clear.budgeting.models import Budget
@@ -28,13 +30,16 @@ logger = logging.getLogger(__name__)
 
 @method_decorator(csrf_exempt, name="dispatch")
 class BudgetListView(APIView):
-    """
-    GET  /api/v1/budgeting/
-    POST /api/v1/budgeting/
-
-    Query params (GET): is_active, period, category
-    """
-
+    @extend_schema(
+        tags=["Budgeting"],
+        summary="List budgets",
+        parameters=[
+            OpenApiParameter(name="is_active", required=False, type=bool),
+            OpenApiParameter(name="period", required=False, type=str),
+            OpenApiParameter(name="category", required=False, type=str),
+        ],
+        responses={200: BudgetSerializer(many=True)},
+    )
     def get(self, request):
         user, err = bearer_auth(request)
         if err:
@@ -59,6 +64,12 @@ class BudgetListView(APIView):
         serializer = BudgetSerializer(qs[:50], many=True)
         return success(serializer.data)
 
+    @extend_schema(
+        tags=["Budgeting"],
+        summary="Create a budget",
+        request=BudgetSerializer,
+        responses={201: BudgetSerializer},
+    )
     def post(self, request):
         user, err = bearer_auth(request)
         if err:
@@ -74,14 +85,11 @@ class BudgetListView(APIView):
 
 @method_decorator(csrf_exempt, name="dispatch")
 class BudgetDetailView(APIView):
-    """
-    GET    /api/v1/budgeting/{id}/
-    PATCH  /api/v1/budgeting/{id}/
-    DELETE /api/v1/budgeting/{id}/
-
-    GET returns budget with current period snapshot.
-    """
-
+    @extend_schema(
+        tags=["Budgeting"],
+        summary="Get a budget with current period snapshot",
+        responses={200: BudgetWithSnapshotSerializer},
+    )
     def get(self, request, pk: int):
         user, err = bearer_auth(request)
         if err:
@@ -102,6 +110,12 @@ class BudgetDetailView(APIView):
         serializer = BudgetWithSnapshotSerializer(data)
         return success(serializer.data)
 
+    @extend_schema(
+        tags=["Budgeting"],
+        summary="Update a budget",
+        request=BudgetSerializer,
+        responses={200: BudgetSerializer},
+    )
     def patch(self, request, pk: int):
         user, err = bearer_auth(request)
         if err:
@@ -119,6 +133,11 @@ class BudgetDetailView(APIView):
         serializer.save()
         return success(serializer.data)
 
+    @extend_schema(
+        tags=["Budgeting"],
+        summary="Deactivate a budget",
+        responses={204: None},
+    )
     def delete(self, request, pk: int):
         user, err = bearer_auth(request)
         if err:
@@ -135,11 +154,11 @@ class BudgetDetailView(APIView):
 
 
 class BudgetHistoryView(APIView):
-    """
-    GET /api/v1/budgeting/{id}/history/
-    Get past period snapshots for a budget.
-    """
-
+    @extend_schema(
+        tags=["Budgeting"],
+        summary="Past period snapshots for a budget (last 12)",
+        responses={200: BudgetPeriodSnapshotSerializer(many=True)},
+    )
     def get(self, request, pk: int):
         user, err = bearer_auth(request)
         if err:
@@ -162,11 +181,12 @@ class BudgetHistoryView(APIView):
 
 @method_decorator(csrf_exempt, name="dispatch")
 class BudgetEvaluateView(APIView):
-    """
-    POST /api/v1/budgeting/evaluate/
-    Evaluate all active budgets and return current status.
-    """
-
+    @extend_schema(
+        tags=["Budgeting"],
+        summary="Evaluate all active budgets",
+        request=None,
+        responses={200: BudgetEvaluationResultSerializer(many=True)},
+    )
     def post(self, request):
         user, err = bearer_auth(request)
         if err:
@@ -178,11 +198,11 @@ class BudgetEvaluateView(APIView):
 
 
 class BudgetSummaryView(APIView):
-    """
-    GET /api/v1/budgeting/summary/
-    Aggregated budget overview for the current period.
-    """
-
+    @extend_schema(
+        tags=["Budgeting"],
+        summary="Aggregated budget overview (current period)",
+        responses={200: BudgetSummarySerializer},
+    )
     def get(self, request):
         user, err = bearer_auth(request)
         if err:

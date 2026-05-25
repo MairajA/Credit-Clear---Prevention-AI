@@ -6,8 +6,10 @@ from .views import AccountLinkStatusView
 from .views import AccountRefreshView
 from .views import AddBillView
 from .views import AnalysisStatusView
+from .views import BillCategoriesView
 from .views import ConfirmCardsView
 from .views import InstitutionListView
+from .views import LinkedAccountConfirmView
 from .views import LinkedAccountDetailView
 from .views import LinkedAccountListView
 from .views import ManualAccountCreateView
@@ -18,6 +20,7 @@ from .views import NetWorthSummaryView
 from .views import PaymentDueListView
 from .views import PaymentDueOverdueView
 from .views import ScanResultsView
+from .views import SetPrimaryAccountView
 from .views import SkipBillsView
 from .views import SpendingByCategoryView
 from .views import SpendingInsightsView
@@ -36,18 +39,21 @@ app_name = "accounts_api"
 urlpatterns = [
     # Institutions
     path("institutions/", InstitutionListView.as_view(), name="institution_list"),
-    # Account linking
+    # Account linking (Plaid)
     path("link/initiate/", AccountLinkInitiateView.as_view(), name="link_initiate"),
     path("link/complete/", AccountLinkCompleteView.as_view(), name="link_complete"),
     # Linked accounts
     path("linked/", LinkedAccountListView.as_view(), name="linked_list"),
     path("linked/manual/", ManualAccountCreateView.as_view(), name="manual_create"),
+    path("linked/confirm/", LinkedAccountConfirmView.as_view(), name="linked_confirm"),
     path("linked/<int:pk>/", LinkedAccountDetailView.as_view(), name="linked_detail"),
     path("linked/<int:pk>/refresh/", AccountRefreshView.as_view(), name="linked_refresh"),
     path("linked/<int:pk>/status/", AccountLinkStatusView.as_view(), name="linked_status"),
+    path("linked/<int:pk>/set-primary/", SetPrimaryAccountView.as_view(), name="linked_set_primary"),
     # Cards confirmation
     path("cards/confirm/", ConfirmCardsView.as_view(), name="cards_confirm"),
     # Bills
+    path("bills/categories/", BillCategoriesView.as_view(), name="bills_categories"),
     path("bills/add/", AddBillView.as_view(), name="bills_add"),
     path("bills/skip/", SkipBillsView.as_view(), name="bills_skip"),
     # Transactions

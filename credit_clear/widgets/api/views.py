@@ -6,25 +6,59 @@ from decimal import Decimal
 
 from django.db.models import Sum
 from django.utils import timezone
+from drf_spectacular.utils import OpenApiParameter
+from drf_spectacular.utils import OpenApiResponse
+from drf_spectacular.utils import extend_schema
 from rest_framework.views import APIView
 
-from django.db.models import Count, Q
-
+from credit_clear.accounts.models import DetectedSubscription
 from credit_clear.accounts.models import LinkedAccount
 from credit_clear.accounts.models import PaymentDue
 from credit_clear.accounts.models import Transaction
 from credit_clear.utils.auth import bearer_auth
 from credit_clear.utils.response import success
 
+from .serializers import FinancialOverviewResponseSerializer
+from .serializers import HomeDashboardSerializer
+from .serializers import UpcomingPaymentsResponseSerializer
+
 logger = logging.getLogger(__name__)
 
 
-class QuickBalanceWidget(APIView):
-    """
-    GET /api/v1/widgets/balance/
-    Compact balance overview for home-screen widget.
-    """
+def _risk_bucket(probability: float) -> str:
+    """Mirrors the buckets used by risk_monitoring dashboard."""
+    if probability >= 60:
+        return "high"
+    if probability >= 30:
+        return "medium"
+    return "low"
 
+
+def _latest_risk_for_account(account_id: int | None) -> float:
+    """Return missed-payment probability (0-100) for an account, 0 if unknown."""
+    if account_id is None:
+        return 0.0
+    from credit_clear.risk_monitoring.models import RiskScoreSnapshot
+    snap = (
+        RiskScoreSnapshot.objects
+        .filter(account_id=account_id)
+        .order_by("-evaluated_at")
+        .first()
+    )
+    return float(snap.missed_payment_probability) if snap else 0.0
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# QUICK WIDGETS
+# ═══════════════════════════════════════════════════════════════════════════
+
+
+class QuickBalanceWidget(APIView):
+    @extend_schema(
+        tags=["Widgets"],
+        summary="Compact balance overview",
+        responses={200: OpenApiResponse(description="total_balance + total_available + account_count + updated_at")},
+    )
     def get(self, request):
         user, err = bearer_auth(request)
         if err:
@@ -33,30 +67,26 @@ class QuickBalanceWidget(APIView):
         accounts = LinkedAccount.objects.filter(
             user=user, status=LinkedAccount.LinkStatus.ACTIVE,
         )
-
         total_balance = Decimal("0")
         total_available = Decimal("0")
-        account_count = 0
-
         for acct in accounts:
             total_balance += acct.balance
             total_available += acct.available_balance
-            account_count += 1
 
         return success({
             "total_balance": str(total_balance),
             "total_available": str(total_available),
-            "account_count": account_count,
+            "account_count": accounts.count(),
             "updated_at": timezone.now().isoformat(),
         })
 
 
 class UpcomingBillsWidget(APIView):
-    """
-    GET /api/v1/widgets/upcoming-bills/
-    Next 5 upcoming bills for widget display.
-    """
-
+    @extend_schema(
+        tags=["Widgets"],
+        summary="Next 5 upcoming bills",
+        responses={200: OpenApiResponse(description="bills[] + total_due + count")},
+    )
     def get(self, request):
         user, err = bearer_auth(request)
         if err:
@@ -73,8 +103,6 @@ class UpcomingBillsWidget(APIView):
             .select_related("account")
             .order_by("due_date")[:5]
         )
-
-        total_due = sum(b.amount_due for b in bills)
         items = [
             {
                 "creditor_name": b.creditor_name,
@@ -84,20 +112,19 @@ class UpcomingBillsWidget(APIView):
             }
             for b in bills
         ]
-
         return success({
             "bills": items,
-            "total_due": str(total_due),
+            "total_due": str(sum(b.amount_due for b in bills)),
             "count": len(items),
         })
 
 
 class MonthlySpendWidget(APIView):
-    """
-    GET /api/v1/widgets/monthly-spend/
-    Current month spending summary for widget.
-    """
-
+    @extend_schema(
+        tags=["Widgets"],
+        summary="Current-month spending summary",
+        responses={200: OpenApiResponse(description="total_spent + last_month_total + daily_average + projected_total + days_elapsed + days_in_month")},
+    )
     def get(self, request):
         user, err = bearer_auth(request)
         if err:
@@ -115,17 +142,13 @@ class MonthlySpendWidget(APIView):
                 transaction_date__lte=today,
                 status="posted",
             )
-            .aggregate(
-                total_spent=Sum("amount"),
-            )
+            .aggregate(total_spent=Sum("amount"))
         )
-
         total_spent = spending["total_spent"] or Decimal("0")
 
-        # Compare with last month
         last_month_end = month_start - timedelta(days=1)
         last_month_start = last_month_end.replace(day=1)
-        last_month_spending = (
+        last_month_total = (
             Transaction.objects
             .filter(
                 account__user=user,
@@ -134,14 +157,13 @@ class MonthlySpendWidget(APIView):
                 transaction_date__lte=last_month_end,
                 status="posted",
             )
-            .aggregate(total_spent=Sum("amount"))
-        )
-        last_month_total = last_month_spending["total_spent"] or Decimal("0")
+            .aggregate(total_spent=Sum("amount"))["total_spent"]
+        ) or Decimal("0")
 
-        days_in_month = (month_start.replace(month=month_start.month % 12 + 1, day=1) - month_start).days
-        daily_average = (
-            round(total_spent / today.day, 2) if today.day > 0 else Decimal("0")
-        )
+        days_in_month = (month_start.replace(
+            month=month_start.month % 12 + 1, day=1,
+        ) - month_start).days
+        daily_average = round(total_spent / today.day, 2) if today.day > 0 else Decimal("0")
         projected = round(daily_average * days_in_month, 2)
 
         return success({
@@ -155,43 +177,28 @@ class MonthlySpendWidget(APIView):
 
 
 class ScoreSnapshotWidget(APIView):
-    """
-    GET /api/v1/widgets/score/
-    Latest credit score for widget display.
-    """
-
+    @extend_schema(
+        tags=["Widgets"],
+        summary="Latest credit score for widget",
+        responses={200: OpenApiResponse(description="score + rating + change + source + updated_at")},
+    )
     def get(self, request):
         user, err = bearer_auth(request)
         if err:
             return err
 
         from credit_clear.risk_monitoring.models import CreditScore
-
-        latest = (
-            CreditScore.objects
-            .filter(user=user)
-            .order_by("-fetched_at")
-            .first()
-        )
-
+        latest = CreditScore.objects.filter(user=user).order_by("-fetched_at").first()
         if not latest:
-            return success({
-                "score": None,
-                "rating": None,
-                "change": None,
-                "updated_at": None,
-            })
+            return success({"score": None, "rating": None, "change": None, "updated_at": None})
 
-        # Get previous score for change calculation
         previous = (
             CreditScore.objects
             .filter(user=user)
             .order_by("-fetched_at")[1:2]
             .first()
         )
-
         change = (latest.score - previous.score) if previous else None
-
         return success({
             "score": latest.score,
             "rating": latest.rating,
@@ -202,26 +209,23 @@ class ScoreSnapshotWidget(APIView):
 
 
 class DashboardWidget(APIView):
-    """
-    GET /api/v1/widgets/dashboard/
-    All-in-one compact dashboard payload for mobile widget.
-    """
-
+    @extend_schema(
+        tags=["Widgets"],
+        summary="All-in-one mobile widget payload",
+        responses={200: OpenApiResponse(description="total_balance + upcoming_bills_7d + monthly_spend + credit_score + credit_rating + snapshot_at")},
+    )
     def get(self, request):
         user, err = bearer_auth(request)
         if err:
             return err
 
-        from decimal import Decimal
         from credit_clear.risk_monitoring.models import CreditScore
 
-        # Balance
         accounts = LinkedAccount.objects.filter(
             user=user, status=LinkedAccount.LinkStatus.ACTIVE,
         )
         total_balance = sum(a.balance for a in accounts) if accounts.exists() else Decimal("0")
 
-        # Upcoming bills
         today = timezone.now().date()
         upcoming_count = PaymentDue.objects.filter(
             account__user=user,
@@ -230,9 +234,8 @@ class DashboardWidget(APIView):
             due_date__lte=today + timedelta(days=7),
         ).count()
 
-        # Monthly spend
         month_start = today.replace(day=1)
-        spend_agg = (
+        monthly_spend = (
             Transaction.objects
             .filter(
                 account__user=user,
@@ -240,11 +243,9 @@ class DashboardWidget(APIView):
                 transaction_date__gte=month_start,
                 status="posted",
             )
-            .aggregate(total=Sum("amount"))
-        )
-        monthly_spend = spend_agg["total"] or Decimal("0")
+            .aggregate(total=Sum("amount"))["total"]
+        ) or Decimal("0")
 
-        # Credit score
         latest_score = (
             CreditScore.objects
             .filter(user=user)
@@ -263,33 +264,33 @@ class DashboardWidget(APIView):
         })
 
 
-# ╔══════════════════════════════════════════════════════════════════════════╗
-# ║  HOME DASHBOARD                                                          ║
-# ╚══════════════════════════════════════════════════════════════════════════╝
+# ═══════════════════════════════════════════════════════════════════════════
+# HOME DASHBOARD (heavy aggregation endpoint)
+# ═══════════════════════════════════════════════════════════════════════════
 
 
 class HomeDashboardView(APIView):
-    """
-    GET /api/v1/widgets/home/
-    Unified Home screen payload: credit score, payment risk, upcoming bills,
-    active interventions, recent alerts, and quick stats.
-    """
+    """Single payload for the Home screen."""
 
+    @extend_schema(
+        tags=["Widgets — Home"],
+        summary="Unified Home screen payload",
+        responses={200: HomeDashboardSerializer},
+    )
     def get(self, request):
         user, err = bearer_auth(request)
         if err:
             return err
 
+        from credit_clear.ai_engine.models import RecoveryPlan
+        from credit_clear.interventions.models import Intervention
+        from credit_clear.notifications.models import Notification
         from credit_clear.risk_monitoring.models import CreditScore
         from credit_clear.risk_monitoring.models import RiskAlert
         from credit_clear.risk_monitoring.models import RiskScoreSnapshot
-        from credit_clear.interventions.models import Intervention
-        from credit_clear.ai_engine.models import RecoveryPlan
-        from credit_clear.notifications.models import Notification
 
         today = timezone.now().date()
 
-        # --- Credit Score ---
         latest_score = CreditScore.objects.filter(user=user).first()
         credit_score_data = None
         if latest_score:
@@ -301,7 +302,6 @@ class HomeDashboardView(APIView):
                 "updated_at": latest_score.fetched_at.isoformat(),
             }
 
-        # --- Payment Risk ---
         latest_risk = (
             RiskScoreSnapshot.objects
             .filter(user=user)
@@ -318,7 +318,6 @@ class HomeDashboardView(APIView):
                 "evaluated_at": latest_risk.evaluated_at.isoformat(),
             }
 
-        # --- Open Alerts (top 5) ---
         open_alerts = (
             RiskAlert.objects
             .filter(user=user, status=RiskAlert.AlertStatus.OPEN)
@@ -336,7 +335,6 @@ class HomeDashboardView(APIView):
             for a in open_alerts
         ]
 
-        # --- Active Interventions ---
         active_interventions = (
             Intervention.objects
             .filter(user=user, status__in=["pending", "approved"])
@@ -354,7 +352,6 @@ class HomeDashboardView(APIView):
             for i in active_interventions
         ]
 
-        # --- Active Recovery Plan ---
         active_plan = (
             RecoveryPlan.objects
             .filter(user=user, status=RecoveryPlan.PlanStatus.ACTIVE)
@@ -371,7 +368,6 @@ class HomeDashboardView(APIView):
                 "created_at": active_plan.created_at.isoformat(),
             }
 
-        # --- Upcoming Bills (next 7 days) ---
         upcoming_bills = (
             PaymentDue.objects
             .filter(
@@ -394,9 +390,8 @@ class HomeDashboardView(APIView):
             for b in upcoming_bills
         ]
 
-        # --- Quick Stats ---
         month_start = today.replace(day=1)
-        spend_agg = (
+        monthly_spend = (
             Transaction.objects
             .filter(
                 account__user=user,
@@ -404,14 +399,11 @@ class HomeDashboardView(APIView):
                 transaction_date__gte=month_start,
                 status="posted",
             )
-            .aggregate(total=Sum("amount"))
-        )
-        monthly_spend = spend_agg["total"] or Decimal("0")
+            .aggregate(total=Sum("amount"))["total"]
+        ) or Decimal("0")
 
         unread_notifs = Notification.objects.filter(
-            user=user,
-            channel="in_app",
-            status__in=["queued", "sent"],
+            user=user, channel="in_app", status__in=["queued", "sent"],
         ).count()
 
         accounts = LinkedAccount.objects.filter(
@@ -434,35 +426,154 @@ class HomeDashboardView(APIView):
         })
 
 
-# ╔══════════════════════════════════════════════════════════════════════════╗
-# ║  ACTIVITY FEED                                                           ║
-# ╚══════════════════════════════════════════════════════════════════════════╝
+# ═══════════════════════════════════════════════════════════════════════════
+# UPCOMING PAYMENTS (tabbed list — Screen: Home 'Upcoming Payments')
+# ═══════════════════════════════════════════════════════════════════════════
 
 
-class ActivityFeedView(APIView):
+class UpcomingPaymentsView(APIView):
     """
-    GET /api/v1/widgets/activity/
-    Unified activity timeline combining notifications, interventions,
-    score changes, and billing events. Powers the Activity tab.
+    Aggregated upcoming payments for the Home screen's tabbed section.
 
-    Query params: limit (default 30)
+    `tab` chooses what to include:
+      - all (default) → bills + rents + subscriptions
+      - bills → PaymentDue rows where creditor is not a rent biller
+      - rents → PaymentDue rows tagged as rent (matches 'rent' in creditor_name)
+      - subscriptions → DetectedSubscription rows
     """
 
+    @extend_schema(
+        tags=["Widgets — Home"],
+        summary="Tabbed upcoming payments (Rents/Bills/Subscriptions) with risk %",
+        parameters=[
+            OpenApiParameter(
+                name="tab",
+                required=False,
+                type=str,
+                description="all | rents | bills | subscriptions (default 'all')",
+            ),
+            OpenApiParameter(
+                name="window_days",
+                required=False,
+                type=int,
+                description="Look-ahead window in days (default 21, max 60)",
+            ),
+        ],
+        responses={200: UpcomingPaymentsResponseSerializer},
+    )
     def get(self, request):
         user, err = bearer_auth(request)
         if err:
             return err
 
-        from credit_clear.notifications.models import Notification
+        tab = request.query_params.get("tab", "all").lower()
+        if tab not in {"all", "rents", "bills", "subscriptions"}:
+            tab = "all"
+        window_days = min(int(request.query_params.get("window_days", 21)), 60)
+
+        today = timezone.now().date()
+        horizon = today + timedelta(days=window_days)
+
+        items: list[dict] = []
+
+        if tab in ("all", "bills", "rents"):
+            dues = (
+                PaymentDue.objects
+                .filter(
+                    account__user=user,
+                    status=PaymentDue.DueStatus.UPCOMING,
+                    due_date__gte=today,
+                    due_date__lte=horizon,
+                )
+                .select_related("account")
+                .order_by("due_date")
+            )
+            for due in dues:
+                is_rent = "rent" in due.creditor_name.lower()
+                kind = "rent" if is_rent else "bill"
+                if tab == "bills" and is_rent:
+                    continue
+                if tab == "rents" and not is_rent:
+                    continue
+                prob = _latest_risk_for_account(due.account_id)
+                items.append({
+                    "item_id": due.pk,
+                    "kind": kind,
+                    "creditor_name": due.creditor_name,
+                    "amount_due": due.amount_due,
+                    "due_date": due.due_date,
+                    "risk_percent": int(round(prob)),
+                    "risk_bucket": _risk_bucket(prob),
+                    "account_id": due.account_id,
+                    "account_name": due.account.display_name if due.account_id else None,
+                    "auto_pay_enabled": due.auto_pay_enabled,
+                })
+
+        if tab in ("all", "subscriptions"):
+            subs = (
+                DetectedSubscription.objects
+                .filter(
+                    user=user,
+                    status__in=[
+                        DetectedSubscription.Status.ACTIVE,
+                        DetectedSubscription.Status.DETECTED,
+                    ],
+                    next_charge_date__isnull=False,
+                    next_charge_date__gte=today,
+                    next_charge_date__lte=horizon,
+                )
+                .select_related("account")
+                .order_by("next_charge_date")
+            )
+            for sub in subs:
+                prob = _latest_risk_for_account(sub.account_id)
+                items.append({
+                    "item_id": sub.pk,
+                    "kind": "subscription",
+                    "creditor_name": sub.merchant_name,
+                    "amount_due": sub.amount,
+                    "due_date": sub.next_charge_date,
+                    "risk_percent": int(round(prob)),
+                    "risk_bucket": _risk_bucket(prob),
+                    "account_id": sub.account_id,
+                    "account_name": sub.account.display_name if sub.account_id else None,
+                    "auto_pay_enabled": False,
+                })
+
+        items.sort(key=lambda x: x["due_date"])
+
+        return success(UpcomingPaymentsResponseSerializer({
+            "tab": tab,
+            "window_days": window_days,
+            "items": items,
+        }).data)
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# ACTIVITY FEED (unchanged — just decorated)
+# ═══════════════════════════════════════════════════════════════════════════
+
+
+class ActivityFeedView(APIView):
+    @extend_schema(
+        tags=["Widgets — Activity"],
+        summary="Unified activity timeline (notifications + interventions + score changes + alerts)",
+        responses={200: OpenApiResponse(description="items[] (mixed type/category) + count")},
+    )
+    def get(self, request):
+        user, err = bearer_auth(request)
+        if err:
+            return err
+
         from credit_clear.interventions.models import Intervention
+        from credit_clear.notifications.models import Notification
         from credit_clear.risk_monitoring.models import CreditScore
         from credit_clear.risk_monitoring.models import RiskAlert
 
         limit = min(int(request.query_params.get("limit", 30)), 50)
         cutoff = timezone.now() - timedelta(days=30)
-        feed = []
+        feed: list[dict] = []
 
-        # Notifications (in_app)
         notifications = (
             Notification.objects
             .filter(user=user, channel="in_app", created_at__gte=cutoff)
@@ -481,7 +592,6 @@ class ActivityFeedView(APIView):
                 "timestamp": n.created_at.isoformat(),
             })
 
-        # Interventions
         interventions = (
             Intervention.objects
             .filter(user=user, created_at__gte=cutoff)
@@ -501,7 +611,6 @@ class ActivityFeedView(APIView):
                 "timestamp": i.created_at.isoformat(),
             })
 
-        # Credit score changes
         score_changes = (
             CreditScore.objects
             .filter(user=user, fetched_at__gte=cutoff)
@@ -522,7 +631,6 @@ class ActivityFeedView(APIView):
                 "timestamp": s.fetched_at.isoformat(),
             })
 
-        # Risk alerts
         alerts = (
             RiskAlert.objects
             .filter(user=user, triggered_at__gte=cutoff)
@@ -541,66 +649,124 @@ class ActivityFeedView(APIView):
                 "timestamp": a.triggered_at.isoformat(),
             })
 
-        # Sort by timestamp descending, trim to limit
         feed.sort(key=lambda x: x["timestamp"], reverse=True)
         feed = feed[:limit]
-
-        return success({
-            "items": feed,
-            "count": len(feed),
-        })
+        return success({"items": feed, "count": len(feed)})
 
 
-# ╔══════════════════════════════════════════════════════════════════════════╗
-# ║  FINANCIAL OVERVIEW                                                      ║
-# ╚══════════════════════════════════════════════════════════════════════════╝
+def _parse_month_param(value: str | None) -> tuple:
+    """Return (month_start, month_end) date pair for a YYYY-MM string.
+    Falls back to the current calendar month when value is None/invalid.
+    """
+    today = timezone.now().date()
+    default_start = today.replace(day=1)
+    if not value:
+        end = today
+        return default_start, end
+
+    try:
+        year_str, month_str = value.split("-")
+        year, month = int(year_str), int(month_str)
+        if not (1 <= month <= 12):
+            return default_start, today
+    except (ValueError, AttributeError):
+        return default_start, today
+
+    from calendar import monthrange
+    start = today.replace(year=year, month=month, day=1)
+    last_day = monthrange(year, month)[1]
+    end = start.replace(day=last_day)
+    return start, end
+
+
+def _savings_rating(income: Decimal, saved: Decimal) -> str:
+    """Map savings ratio → qualitative label shown on the Transactions tab."""
+    if income <= 0:
+        return "Fair" if saved >= 0 else "Poor"
+    ratio = float(saved / income)
+    if ratio >= 0.30:
+        return "Excellent"
+    if ratio >= 0.15:
+        return "Good"
+    if ratio >= 0:
+        return "Fair"
+    return "Poor"
+
+
+_MONTH_NAMES = [
+    "", "January", "February", "March", "April", "May", "June",
+    "July", "August", "September", "October", "November", "December",
+]
 
 
 class FinancialOverviewView(APIView):
     """
-    GET /api/v1/widgets/financial-overview/
-    Financial health summary for the Activity screen header.
-    Returns health score %, income, spending, savings stats.
+    Activity screen header. Backs the 77% donut + Bills/Cards/Loans/Others
+    breakdown and the Spent / Income / Saved cards on the Transactions tab.
     """
 
+    @extend_schema(
+        tags=["Widgets — Activity"],
+        summary="Financial overview with month picker + account-type donut breakdown",
+        parameters=[
+            OpenApiParameter(
+                name="month",
+                required=False,
+                type=str,
+                description="YYYY-MM (e.g. 2026-04). Defaults to current month.",
+            ),
+        ],
+        responses={200: FinancialOverviewResponseSerializer},
+    )
     def get(self, request):
         user, err = bearer_auth(request)
         if err:
             return err
 
-        today = timezone.now().date()
-        month_start = today.replace(day=1)
+        month_param = request.query_params.get("month")
+        month_start, month_end = _parse_month_param(month_param)
 
-        # Income this month (credits)
-        income_agg = (
-            Transaction.objects
-            .filter(
-                account__user=user,
+        # Income / spending within the selected month
+        in_month = {
+            "account__user": user,
+            "transaction_date__gte": month_start,
+            "transaction_date__lte": month_end,
+            "status": "posted",
+        }
+        total_income = (
+            Transaction.objects.filter(
+                **in_month,
                 transaction_type__in=["credit", "transfer"],
-                transaction_date__gte=month_start,
-                status="posted",
-            )
-            .aggregate(total=Sum("amount"))
-        )
-        total_income = income_agg["total"] or Decimal("0")
+            ).aggregate(total=Sum("amount"))["total"]
+        ) or Decimal("0")
+        total_spending = (
+            Transaction.objects.filter(
+                **in_month,
+                transaction_type__in=["debit", "payment", "fee"],
+            ).aggregate(total=Sum("amount"))["total"]
+        ) or Decimal("0")
+        net_saved = total_income - total_spending
 
-        # Spending this month (debits + payments)
-        spend_agg = (
+        # Previous-month spending for the '+12%' MoM badge
+        prev_end = month_start - timedelta(days=1)
+        prev_start = prev_end.replace(day=1)
+        prev_spending = (
             Transaction.objects
             .filter(
                 account__user=user,
                 transaction_type__in=["debit", "payment", "fee"],
-                transaction_date__gte=month_start,
+                transaction_date__gte=prev_start,
+                transaction_date__lte=prev_end,
                 status="posted",
             )
-            .aggregate(total=Sum("amount"))
-        )
-        total_spending = spend_agg["total"] or Decimal("0")
+            .aggregate(total=Sum("amount"))["total"]
+        ) or Decimal("0")
+        if prev_spending > 0:
+            mom_change = round(float((total_spending - prev_spending) / prev_spending * 100), 1)
+        else:
+            mom_change = 0.0
 
-        net_saved = total_income - total_spending
-
-        # Budget utilization as health %
-        # If they have budgets, use budget utilization; otherwise use income vs spending ratio
+        # Donut centre %: income utilisation
         health_percent = 100.0
         if total_income > 0:
             utilization = float(total_spending / total_income * 100)
@@ -609,31 +775,62 @@ class FinancialOverviewView(APIView):
         # On-time payment rate
         total_dues = PaymentDue.objects.filter(account__user=user).count()
         paid_on_time = PaymentDue.objects.filter(
-            account__user=user,
-            status=PaymentDue.DueStatus.PAID,
+            account__user=user, status=PaymentDue.DueStatus.PAID,
         ).count()
-        on_time_rate = (
-            round(paid_on_time / total_dues * 100, 1) if total_dues > 0 else 100.0
+        on_time_rate = round(paid_on_time / total_dues * 100, 1) if total_dues > 0 else 100.0
+
+        # Donut breakdown: sum of upcoming dues per account type
+        upcoming_dues = (
+            PaymentDue.objects
+            .filter(
+                account__user=user,
+                status=PaymentDue.DueStatus.UPCOMING,
+                due_date__gte=month_start,
+                due_date__lte=month_end,
+            )
+            .select_related("account")
+        )
+        breakdown = {
+            "bills": Decimal("0"),
+            "cards": Decimal("0"),
+            "loans": Decimal("0"),
+            "others": Decimal("0"),
+        }
+        for due in upcoming_dues:
+            atype = due.account.account_type
+            if atype == LinkedAccount.AccountType.CARD:
+                breakdown["cards"] += due.amount_due
+            elif atype == LinkedAccount.AccountType.LOAN:
+                breakdown["loans"] += due.amount_due
+            elif atype == LinkedAccount.AccountType.BILLER:
+                breakdown["bills"] += due.amount_due
+            else:
+                breakdown["others"] += due.amount_due
+        breakdown["total"] = (
+            breakdown["bills"] + breakdown["cards"] + breakdown["loans"] + breakdown["others"]
         )
 
-        return success({
+        return success(FinancialOverviewResponseSerializer({
+            "period": month_start.isoformat(),
+            "month_label": _MONTH_NAMES[month_start.month],
             "health_percent": health_percent,
-            "total_income": str(total_income),
-            "total_spending": str(total_spending),
-            "net_saved": str(net_saved),
+            "total_income": total_income,
+            "total_spending": total_spending,
+            "spending_mom_change_percent": mom_change,
+            "net_saved": net_saved,
+            "savings_rating": _savings_rating(total_income, net_saved),
             "on_time_rate": on_time_rate,
             "bills_count": total_dues,
-            "period": month_start.isoformat(),
-        })
+            "breakdown_by_account_type": breakdown,
+        }).data)
 
 
 class CreditFactorsView(APIView):
-    """
-    GET /api/v1/widgets/credit-factors/
-    Credit factors breakdown for the Activity > Credits tab.
-    Shows utilization, on-time payments, avg account age, etc.
-    """
-
+    @extend_schema(
+        tags=["Widgets — Activity"],
+        summary="Credit factors breakdown",
+        responses={200: OpenApiResponse(description="utilization + on-time + avg_account_age + inquiries + derogatory_marks + cards[]")},
+    )
     def get(self, request):
         user, err = bearer_auth(request)
         if err:
@@ -641,7 +838,6 @@ class CreditFactorsView(APIView):
 
         from credit_clear.ai_engine.models import CreditReportPull
 
-        # --- Total Utilization ---
         card_accounts = LinkedAccount.objects.filter(
             user=user,
             account_type=LinkedAccount.AccountType.CARD,
@@ -652,8 +848,7 @@ class CreditFactorsView(APIView):
         total_limit = Decimal("0")
 
         for card in card_accounts:
-            limit = card.metadata.get("credit_limit", 0) if card.metadata else 0
-            limit = Decimal(str(limit))
+            limit = card.credit_limit or Decimal("0")
             cards_data.append({
                 "account_id": card.pk,
                 "display_name": card.display_name,
@@ -661,19 +856,16 @@ class CreditFactorsView(APIView):
                 "balance": str(card.balance),
                 "credit_limit": str(limit),
                 "utilization": (
-                    round(float(card.balance / limit * 100), 1)
-                    if limit > 0 else 0.0
+                    round(float(card.balance / limit * 100), 1) if limit > 0 else 0.0
                 ),
             })
             total_balance += card.balance
             total_limit += limit
 
         total_utilization = (
-            round(float(total_balance / total_limit * 100), 1)
-            if total_limit > 0 else 0.0
+            round(float(total_balance / total_limit * 100), 1) if total_limit > 0 else 0.0
         )
 
-        # --- On-time Payments ---
         total_payments = PaymentDue.objects.filter(account__user=user).count()
         missed_payments = PaymentDue.objects.filter(
             account__user=user,
@@ -681,7 +873,6 @@ class CreditFactorsView(APIView):
         ).count()
         on_time_count = total_payments - missed_payments
 
-        # --- Average Account Age ---
         latest_pull = (
             CreditReportPull.objects
             .filter(user=user, status="success")
@@ -691,15 +882,11 @@ class CreditFactorsView(APIView):
         avg_account_age_years = None
         oldest_account_date = None
         if latest_pull and latest_pull.oldest_account_date:
-            from django.utils import timezone as tz
-            age_days = (tz.now().date() - latest_pull.oldest_account_date).days
+            age_days = (timezone.now().date() - latest_pull.oldest_account_date).days
             avg_account_age_years = round(age_days / 365.25, 1)
             oldest_account_date = latest_pull.oldest_account_date.isoformat()
 
-        # --- Hard Inquiries ---
         hard_inquiries = latest_pull.hard_inquiries if latest_pull else 0
-
-        # --- Derogatory Marks ---
         derogatory_marks = latest_pull.derogatory_marks if latest_pull else 0
 
         return success({
@@ -717,58 +904,87 @@ class CreditFactorsView(APIView):
         })
 
 
-class HubSummaryView(APIView):
-    """
-    GET /api/v1/widgets/hub/
-    Hub profile summary: score, on-time rate, total saved, key stats.
-    """
+# Cashback conversion rate. 100 points → $1 cashback.
+# Keep this in one place so the redeem endpoint stays in sync.
+POINTS_PER_DOLLAR = 100
 
+
+class HubSummaryView(APIView):
+    @extend_schema(
+        tags=["Widgets — Hub"],
+        summary="Hub profile summary (Joe wallace card + score/protection/saved/links/disputes/rewards)",
+        responses={200: OpenApiResponse(description="user_name + credit_score + protection_percent + savings_rating + redeemable_cashback + linked_accounts + active_disputes")},
+    )
     def get(self, request):
         user, err = bearer_auth(request)
         if err:
             return err
 
-        from credit_clear.risk_monitoring.models import CreditScore
-        from credit_clear.gamification.models import UserPointsBalance
+        from credit_clear.ai_engine.models import RecoveryPlan
+        from credit_clear.credit_optimization.models import BillNegotiationResult
         from credit_clear.credit_optimization.models import BureauDispute
+        from credit_clear.gamification.models import UserPointsBalance
+        from credit_clear.risk_monitoring.models import CreditScore
 
-        # Credit score
+        # ── Credit score + percent change vs the previous reading ─────────
         latest_score = CreditScore.objects.filter(user=user).first()
+        score_change_percent: float | None = None
+        if latest_score and latest_score.score_change and latest_score.score - latest_score.score_change > 0:
+            previous = latest_score.score - latest_score.score_change
+            score_change_percent = round(latest_score.score_change / previous * 100, 1)
 
-        # On-time rate
+        # ── On-time rate (for the lifetime, used by the badge logic too) ──
         total_dues = PaymentDue.objects.filter(account__user=user).count()
         paid_on_time = PaymentDue.objects.filter(
             account__user=user, status=PaymentDue.DueStatus.PAID,
         ).count()
-        on_time_rate = (
-            round(paid_on_time / total_dues * 100, 1) if total_dues > 0 else 100.0
-        )
+        on_time_rate = round(paid_on_time / total_dues * 100, 1) if total_dues > 0 else 100.0
 
-        # Total saved (from bill negotiations + interventions)
-        from credit_clear.credit_optimization.models import BillNegotiationResult
-        savings_agg = (
+        # ── Protection %: share of upcoming bills covered by auto-pay or
+        # an active AI intervention. 100% means nothing is at risk. ────────
+        today = timezone.now().date()
+        upcoming_qs = PaymentDue.objects.filter(
+            account__user=user,
+            status=PaymentDue.DueStatus.UPCOMING,
+            due_date__gte=today,
+        )
+        upcoming_total = upcoming_qs.count()
+        if upcoming_total == 0:
+            protection_percent = 100.0
+        else:
+            covered_by_auto_pay = upcoming_qs.filter(auto_pay_enabled=True).count()
+            active_plans = RecoveryPlan.objects.filter(
+                user=user, status=RecoveryPlan.PlanStatus.ACTIVE,
+            )
+            covered_due_ids = set(active_plans.values_list("target_payment_due_id", flat=True))
+            covered_account_ids = set(active_plans.values_list("target_account_id", flat=True))
+            ai_covered = upcoming_qs.exclude(auto_pay_enabled=True).filter(
+                Q(pk__in=covered_due_ids) | Q(account_id__in=covered_account_ids),
+            ).count()
+            protection_percent = round((covered_by_auto_pay + ai_covered) / upcoming_total * 100, 1)
+
+        # ── Total saved + qualitative label ───────────────────────────────
+        total_saved = (
             BillNegotiationResult.objects
             .filter(user=user, status="accepted")
-            .aggregate(total=Sum("annual_savings"))
-        )
-        total_saved = savings_agg["total"] or Decimal("0")
+            .aggregate(total=Sum("annual_savings"))["total"]
+        ) or Decimal("0")
 
-        # Rewards points
+        savings_rating = _saved_rating_for_hub(total_saved)
+
+        # ── Points + redeemable cashback ──────────────────────────────────
         try:
             points = UserPointsBalance.objects.get(user=user)
             reward_points = points.total_points
         except UserPointsBalance.DoesNotExist:
             reward_points = 0
+        redeemable_cashback = round(reward_points / POINTS_PER_DOLLAR, 2)
 
-        # Linked accounts count
         linked_count = LinkedAccount.objects.filter(
             user=user, status=LinkedAccount.LinkStatus.ACTIVE,
         ).count()
-
-        # Active disputes
         active_disputes = BureauDispute.objects.filter(
-            case__user=user,
-            status__in=["draft", "submitted", "in_review"],
+            case__user=user, status__in=["draft", "submitted", "in_review"],
         ).count()
 
         return success({
@@ -777,9 +993,25 @@ class HubSummaryView(APIView):
             "member_since": user.date_joined.strftime("%Y"),
             "credit_score": latest_score.score if latest_score else None,
             "credit_rating": latest_score.rating if latest_score else None,
+            "credit_score_change_percent": score_change_percent,
+            "protection_percent": protection_percent,
             "on_time_rate": on_time_rate,
             "total_saved": str(total_saved),
+            "savings_rating": savings_rating,
             "reward_points": reward_points,
+            "redeemable_cashback": redeemable_cashback,
             "linked_accounts": linked_count,
             "active_disputes": active_disputes,
         })
+
+
+def _saved_rating_for_hub(saved: Decimal) -> str:
+    """Map the lifetime saved amount to the Hub's 'Good'/'Great' chip."""
+    amt = float(saved)
+    if amt >= 1500:
+        return "Excellent"
+    if amt >= 500:
+        return "Good"
+    if amt >= 100:
+        return "Fair"
+    return "Just starting"

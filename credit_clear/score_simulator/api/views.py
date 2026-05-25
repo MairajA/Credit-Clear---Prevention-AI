@@ -4,6 +4,8 @@ import logging
 
 from django.utils.decorators import method_decorator
 from django.views.decorators.csrf import csrf_exempt
+from drf_spectacular.utils import OpenApiParameter
+from drf_spectacular.utils import extend_schema
 from rest_framework.views import APIView
 
 from credit_clear.score_simulator.models import ScoreSimulation
@@ -21,14 +23,12 @@ logger = logging.getLogger(__name__)
 
 
 class SimulationListView(APIView):
-    """
-    GET /api/v1/score-simulator/simulations/
-    List past score simulations.
-
-    Query params:
-        simulation_type: intervention | what_if | forecast
-    """
-
+    @extend_schema(
+        tags=["Score Simulator"],
+        summary="List past simulations",
+        parameters=[OpenApiParameter(name="simulation_type", required=False, type=str, description="intervention | what_if | forecast")],
+        responses={200: ScoreSimulationSerializer(many=True)},
+    )
     def get(self, request):
         user, err = bearer_auth(request)
         if err:
@@ -50,10 +50,11 @@ class SimulationListView(APIView):
 
 
 class SimulationDetailView(APIView):
-    """
-    GET /api/v1/score-simulator/simulations/{id}/
-    """
-
+    @extend_schema(
+        tags=["Score Simulator"],
+        summary="Get a single simulation",
+        responses={200: ScoreSimulationSerializer},
+    )
     def get(self, request, pk: int):
         user, err = bearer_auth(request)
         if err:
@@ -70,18 +71,12 @@ class SimulationDetailView(APIView):
 
 @method_decorator(csrf_exempt, name="dispatch")
 class SimulateView(APIView):
-    """
-    POST /api/v1/score-simulator/simulate/
-    Run a general score simulation.
-
-    Request body:
-    {
-        "simulation_type": "forecast",
-        "scenario": {},
-        "horizon_days": 90
-    }
-    """
-
+    @extend_schema(
+        tags=["Score Simulator"],
+        summary="Run a general score simulation",
+        request=SimulateRequestSerializer,
+        responses={201: ScoreSimulationSerializer},
+    )
     def post(self, request):
         user, err = bearer_auth(request)
         if err:
@@ -136,18 +131,12 @@ class SimulateView(APIView):
 
 @method_decorator(csrf_exempt, name="dispatch")
 class WhatIfView(APIView):
-    """
-    POST /api/v1/score-simulator/what-if/
-    Run a what-if scenario simulation.
-
-    Request body:
-    {
-        "action": "pay_down",
-        "account_id": 1,
-        "target_balance": 500
-    }
-    """
-
+    @extend_schema(
+        tags=["Score Simulator"],
+        summary="Run a what-if scenario (pay_down / dispute_removed / miss_payment / open_account)",
+        request=WhatIfRequestSerializer,
+        responses={201: ScoreSimulationSerializer},
+    )
     def post(self, request):
         user, err = bearer_auth(request)
         if err:

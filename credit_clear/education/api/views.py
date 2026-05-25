@@ -4,6 +4,8 @@ import logging
 
 from django.utils.decorators import method_decorator
 from django.views.decorators.csrf import csrf_exempt
+from drf_spectacular.utils import OpenApiParameter
+from drf_spectacular.utils import extend_schema
 from rest_framework.views import APIView
 
 from credit_clear.education.models import EducationContent
@@ -26,13 +28,12 @@ logger = logging.getLogger(__name__)
 
 
 class ContentListView(APIView):
-    """
-    GET /api/v1/education/content/
-    List published education content.
-
-    Query params: content_type
-    """
-
+    @extend_schema(
+        tags=["Education — Content"],
+        summary="List published education content with the user's progress",
+        parameters=[OpenApiParameter(name="content_type", required=False, type=str)],
+        responses={200: EducationContentListSerializer(many=True)},
+    )
     def get(self, request):
         user, err = bearer_auth(request)
         if err:
@@ -59,11 +60,11 @@ class ContentListView(APIView):
 
 
 class ContentDetailView(APIView):
-    """
-    GET /api/v1/education/content/{slug}/
-    Get full content by slug.
-    """
-
+    @extend_schema(
+        tags=["Education — Content"],
+        summary="Get full content by slug",
+        responses={200: EducationContentSerializer},
+    )
     def get(self, request, slug: str):
         user, err = bearer_auth(request)
         if err:
@@ -84,13 +85,12 @@ class ContentDetailView(APIView):
 
 
 class ProgressListView(APIView):
-    """
-    GET /api/v1/education/progress/
-    List user's education progress.
-
-    Query params: completed (true/false)
-    """
-
+    @extend_schema(
+        tags=["Education — Progress"],
+        summary="List the user's education progress",
+        parameters=[OpenApiParameter(name="completed", required=False, type=bool)],
+        responses={200: UserEducationProgressSerializer(many=True)},
+    )
     def get(self, request):
         user, err = bearer_auth(request)
         if err:
@@ -115,13 +115,12 @@ class ProgressListView(APIView):
 
 @method_decorator(csrf_exempt, name="dispatch")
 class ProgressUpdateView(APIView):
-    """
-    POST /api/v1/education/progress/
-    Create or update progress for a content item.
-
-    Body: { "content": <id>, "completion_percent": <0-100> }
-    """
-
+    @extend_schema(
+        tags=["Education — Progress"],
+        summary="Create or update progress for a content item",
+        request=UserEducationProgressSerializer,
+        responses={200: UserEducationProgressSerializer},
+    )
     def post(self, request):
         user, err = bearer_auth(request)
         if err:

@@ -80,10 +80,40 @@ class RiskAlertSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
 
+class ScoreForecastFactorSerializer(serializers.Serializer):
+    factor = serializers.CharField(help_text="Machine-readable key (e.g. 'disputes_resolution')")
+    score_delta = serializers.IntegerField()
+    explanation = serializers.CharField()
+
+
+class CreditScoreForecastSerializer(serializers.Serializer):
+    """Response for GET /risk-monitoring/credit-scores/forecast/.
+
+    Drives the '90 Day Score Forecast' card in the AI Co-Pilot chat.
+    """
+
+    current = serializers.IntegerField()
+    month_1 = serializers.IntegerField()
+    month_2 = serializers.IntegerField()
+    day_90 = serializers.IntegerField()
+    assumptions = serializers.CharField()
+    factors = ScoreForecastFactorSerializer(many=True)
+
+
+class RiskSeverityBreakdownSerializer(serializers.Serializer):
+    """Counts per severity bucket — Screen: Home 'Overall Risk Status'."""
+
+    high_risk = serializers.IntegerField()
+    medium_risk = serializers.IntegerField()
+    low_risk = serializers.IntegerField()
+    safe = serializers.IntegerField()
+
+
 class RiskDashboardSerializer(serializers.Serializer):
     current_score = serializers.DecimalField(max_digits=5, decimal_places=2, allow_null=True)
-    score_trend = serializers.CharField()  # "improving" | "stable" | "declining"
+    score_trend = serializers.CharField(help_text="improving | stable | declining")
     open_alerts_count = serializers.IntegerField()
     resolved_alerts_count = serializers.IntegerField()
     highest_risk_account = serializers.DictField(allow_null=True)
+    severity_breakdown = RiskSeverityBreakdownSerializer()
     last_evaluated_at = serializers.DateTimeField(allow_null=True)

@@ -1,227 +1,179 @@
+"""
+Auth + user API views.
+
+Every view uses a DRF serializer for input validation (so drf-spectacular
+emits the request body schema into Swagger) and the shared response
+wrapper (success / error / created / validation_error / ...) so the
+frontend can rely on a single response shape across the whole API.
+"""
+
 from __future__ import annotations
 
-import json
 import logging
 
 from django.contrib.auth import get_user_model
 from django.contrib.auth import login
 from django.contrib.auth import logout
 from django.contrib.auth import update_session_auth_hash
-from django.contrib.auth.password_validation import validate_password
-from django.core.exceptions import ValidationError
+from django.db.models import Q
 from django.http import HttpRequest
 from django.utils import timezone
 from django.utils.decorators import method_decorator
 from django.views.decorators.csrf import csrf_exempt
+from drf_spectacular.utils import OpenApiResponse
+from drf_spectacular.utils import extend_schema
 from rest_framework.views import APIView
 
-from credit_clear.users.api.forms import LoginForm
-from credit_clear.users.api.forms import LogoutForm
-from credit_clear.users.api.forms import OTPResendForm
-from credit_clear.users.api.forms import OTPVerifyForm
-from credit_clear.users.api.forms import PasswordChangeForm
-from credit_clear.users.api.forms import PasswordResetConfirmForm
-from credit_clear.users.api.forms import PasswordResetRequestForm
-from credit_clear.users.api.forms import PhoneNumberForm
-from credit_clear.users.api.forms import ProfileUpdateForm
-from credit_clear.users.api.forms import RefreshTokenForm
-from credit_clear.users.api.forms import RegisterForm
 from credit_clear.users.api.otp import generate_otp
 from credit_clear.users.api.otp import verify_otp
+from credit_clear.users.api.serializers import LoginSerializer
+from credit_clear.users.api.serializers import LogoutSerializer
+from credit_clear.users.api.serializers import OTPResendSerializer
+from credit_clear.users.api.serializers import OTPVerifySerializer
+from credit_clear.users.api.serializers import OnboardingAdvanceSerializer
+from credit_clear.users.api.serializers import PasswordChangeSerializer
+from credit_clear.users.api.serializers import PasswordResetConfirmSerializer
+from credit_clear.users.api.serializers import PasswordResetRequestSerializer
+from credit_clear.users.api.serializers import PasswordResetVerifySerializer
+from credit_clear.users.api.serializers import PhoneSubmitSerializer
+from credit_clear.users.api.serializers import ProfileUpdateSerializer
+from credit_clear.users.api.serializers import RefreshTokenSerializer
+from credit_clear.users.api.serializers import RegisterSerializer
+from credit_clear.users.api.serializers import SharedAccessInviteSerializer
+from credit_clear.users.api.serializers import SharedAccessListSerializer
+from credit_clear.users.api.serializers import SharedAccessSerializer
+from credit_clear.users.api.serializers import TokenPairSerializer
+from credit_clear.users.api.serializers import UserAppSettingsSerializer
+from credit_clear.users.api.serializers import UserSerializer
+from credit_clear.users.api.services import confirm_password_reset
 from credit_clear.users.api.services import issue_token_pair_for_user
 from credit_clear.users.api.services import register_user
-from credit_clear.users.api.services import reset_password
-from credit_clear.users.api.services import send_password_reset_email
+from credit_clear.users.api.services import request_password_reset_otp
+from credit_clear.users.api.services import verify_password_reset_otp
 from credit_clear.users.api.tokens import TokenError
 from credit_clear.users.api.tokens import decode_refresh_token
 from credit_clear.users.api.tokens import revoke_refresh_token
+from credit_clear.users.models import SharedAccess
+from credit_clear.users.models import UserAppSettings
 from credit_clear.utils.auth import bearer_auth
+from credit_clear.utils.response import AUTH_ERROR
+from credit_clear.utils.response import VALIDATION_ERROR
+from credit_clear.utils.response import DetailResponseSerializer
 from credit_clear.utils.response import auth_error
+from credit_clear.utils.response import conflict
 from credit_clear.utils.response import created
 from credit_clear.utils.response import error
+from credit_clear.utils.response import not_found
 from credit_clear.utils.response import rate_limited
 from credit_clear.utils.response import success
 from credit_clear.utils.response import validation_error
-from credit_clear.utils.response import AUTH_ERROR
-from credit_clear.utils.response import VALIDATION_ERROR
 
 User = get_user_model()
 logger = logging.getLogger(__name__)
 
 
-# ---------------------------------------------------------------------------
+# ═══════════════════════════════════════════════════════════════════════════
 # Helpers
-# ---------------------------------------------------------------------------
+# ═══════════════════════════════════════════════════════════════════════════
+
+
+def _serialize_user(user: User) -> dict:
+    return UserSerializer(user).data
+
 
 def _json_body(request: HttpRequest) -> dict:
+    """
+    Legacy JSON body parser — kept for back-compat with apps that still
+    pre-parse the body before handing it to a serializer. New code should
+    use `request.data` directly with DRF serializers.
+    """
+    import json
     try:
         return json.loads(request.body.decode("utf-8") or "{}")
     except json.JSONDecodeError:
         return {}
 
 
-def _user_data(user: User) -> dict:
-    return {
-        "id": user.id,
-        "email": user.email,
-        "name": user.name,
-        "role": user.role,
-        "phone_number": user.phone_number,
-        "phone_country_code": user.phone_country_code,
-        "phone_verified_at": user.phone_verified_at.isoformat() if user.phone_verified_at else None,
-        "email_verified_at": user.email_verified_at.isoformat() if user.email_verified_at else None,
-        "marketing_consent": user.marketing_consent,
-        "terms_accepted_at": user.terms_accepted_at.isoformat() if user.terms_accepted_at else None,
-        "privacy_accepted_at": user.privacy_accepted_at.isoformat() if user.privacy_accepted_at else None,
-        "onboarding_step": user.onboarding_step,
-        "onboarding_completed_at": (
-            user.onboarding_completed_at.isoformat() if user.onboarding_completed_at else None
-        ),
-    }
+# ═══════════════════════════════════════════════════════════════════════════
+# REGISTER / LOGIN / LOGOUT / REFRESH
+# ═══════════════════════════════════════════════════════════════════════════
 
-
-# ---------------------------------------------------------------------------
-# POST /api/v1/auth/register/
-# Fields: name, email, password, confirm_password, terms_accepted, privacy_accepted
-# ---------------------------------------------------------------------------
 
 @method_decorator(csrf_exempt, name="dispatch")
 class RegisterView(APIView):
+    """Screen: Basic Signup — name, email, password, confirm_password, terms."""
+
+    authentication_classes: list = []
+    permission_classes: list = []
+
+    @extend_schema(
+        tags=["Auth"],
+        summary="Register a new user",
+        request=RegisterSerializer,
+        responses={201: OpenApiResponse(description="User + token pair")},
+    )
     def post(self, request: HttpRequest):
-        form = RegisterForm(_json_body(request))
-        if not form.is_valid():
-            return validation_error(form.errors.get_json_data())
+        serializer = RegisterSerializer(data=request.data)
+        if not serializer.is_valid():
+            return validation_error(serializer.errors)
+
+        data = serializer.validated_data
         user = register_user(
-            email=form.cleaned_data["email"],
-            password=form.cleaned_data["password"],
-            name=form.cleaned_data["name"],
-            marketing_consent=form.cleaned_data.get("marketing_consent", False),
+            email=data["email"],
+            password=data["password"],
+            name=data["name"],
+            marketing_consent=data.get("marketing_consent", False),
         )
         login(request, user)
         tokens = issue_token_pair_for_user(user)
-        return created({"user": _user_data(user), "tokens": tokens})
+        return created({"user": _serialize_user(user), "tokens": tokens})
 
-
-# ---------------------------------------------------------------------------
-# POST /api/v1/auth/login/
-# ---------------------------------------------------------------------------
 
 @method_decorator(csrf_exempt, name="dispatch")
 class LoginView(APIView):
+    """Screen: Login — email + password."""
+
+    authentication_classes: list = []
+    permission_classes: list = []
+
+    @extend_schema(
+        tags=["Auth"],
+        summary="Login with email and password",
+        request=LoginSerializer,
+        responses={200: OpenApiResponse(description="User + token pair")},
+    )
     def post(self, request: HttpRequest):
-        form = LoginForm(_json_body(request))
-        if not form.is_valid():
-            return error("Invalid credentials.", code=AUTH_ERROR, status=401, errors=form.errors.get_json_data())
-        user = form.cleaned_data["user"]
+        serializer = LoginSerializer(data=request.data)
+        if not serializer.is_valid():
+            return error(
+                "Invalid credentials.",
+                code=AUTH_ERROR,
+                status=401,
+                errors=serializer.errors,
+            )
+        user = serializer.validated_data["user"]
         login(request, user)
         tokens = issue_token_pair_for_user(user)
-        return success({"user": _user_data(user), "tokens": tokens})
+        return success({"user": _serialize_user(user), "tokens": tokens})
 
-
-# ---------------------------------------------------------------------------
-# POST /api/v1/auth/phone/submit/
-# Saves phone number and sends OTP
-# ---------------------------------------------------------------------------
-
-@method_decorator(csrf_exempt, name="dispatch")
-class PhoneSubmitView(APIView):
-    def post(self, request: HttpRequest):
-        user, err = bearer_auth(request)
-        if err:
-            return err
-        form = PhoneNumberForm(_json_body(request))
-        if not form.is_valid():
-            return validation_error(form.errors.get_json_data())
-
-        user.phone_number = form.cleaned_data["phone_number"]
-        user.phone_country_code = form.cleaned_data["phone_country_code"]
-        user.save(update_fields=["phone_number", "phone_country_code"])
-
-        full_phone = f"{user.phone_country_code}{user.phone_number}"
-        code = generate_otp("phone_verify", full_phone)
-        if code is None:
-            return rate_limited("Please wait before requesting a new code.")
-
-        # In production, send via Twilio. For now, log it.
-        logger.info("Phone OTP for %s: %s", full_phone, code)
-
-        return success({"detail": "Verification code sent.", "phone_number": user.phone_number})
-
-
-# ---------------------------------------------------------------------------
-# POST /api/v1/auth/phone/verify/
-# ---------------------------------------------------------------------------
-
-@method_decorator(csrf_exempt, name="dispatch")
-class PhoneVerifyView(APIView):
-    def post(self, request: HttpRequest):
-        user, err = bearer_auth(request)
-        if err:
-            return err
-        form = OTPVerifyForm(_json_body(request))
-        if not form.is_valid():
-            return validation_error(form.errors.get_json_data())
-
-        full_phone = f"{user.phone_country_code}{user.phone_number}"
-        if not full_phone or not user.phone_number:
-            return error("No phone number on file. Submit phone number first.", code=VALIDATION_ERROR, status=400)
-
-        if not verify_otp("phone_verify", full_phone, form.cleaned_data["code"]):
-            return error("Invalid or expired verification code.", code=VALIDATION_ERROR, status=400)
-
-        user.phone_verified_at = timezone.now()
-        if user.onboarding_step == User.OnboardingStep.REGISTERED:
-            user.onboarding_step = User.OnboardingStep.PHONE_VERIFIED
-        user.save(update_fields=["phone_verified_at", "onboarding_step"])
-
-        return success({"detail": "Phone verified successfully.", "user": _user_data(user)})
-
-
-# ---------------------------------------------------------------------------
-# POST /api/v1/auth/otp/resend/
-# ---------------------------------------------------------------------------
-
-@method_decorator(csrf_exempt, name="dispatch")
-class OTPResendView(APIView):
-    def post(self, request: HttpRequest):
-        user, err = bearer_auth(request)
-        if err:
-            return err
-        form = OTPResendForm(_json_body(request))
-        if not form.is_valid():
-            return validation_error(form.errors.get_json_data())
-
-        purpose = form.cleaned_data["purpose"]
-        if purpose == "phone_verify":
-            identifier = f"{user.phone_country_code}{user.phone_number}"
-            if not user.phone_number:
-                return error("No phone number on file.", code=VALIDATION_ERROR, status=400)
-        else:
-            identifier = user.email
-
-        code = generate_otp(purpose, identifier)
-        if code is None:
-            return rate_limited("Please wait before requesting a new code.")
-
-        logger.info("OTP resend [%s] for %s: %s", purpose, identifier, code)
-
-        return success({"detail": "Verification code sent."})
-
-
-# ---------------------------------------------------------------------------
-# Token refresh / logout
-# ---------------------------------------------------------------------------
 
 @method_decorator(csrf_exempt, name="dispatch")
 class RefreshTokenView(APIView):
-    def post(self, request: HttpRequest):
-        form = RefreshTokenForm(_json_body(request))
-        if not form.is_valid():
-            return validation_error(form.errors.get_json_data())
+    authentication_classes: list = []
+    permission_classes: list = []
 
-        refresh_token = form.cleaned_data["refresh_token"]
+    @extend_schema(
+        tags=["Auth"],
+        summary="Exchange a refresh token for a new access/refresh pair",
+        request=RefreshTokenSerializer,
+        responses={200: TokenPairSerializer},
+    )
+    def post(self, request: HttpRequest):
+        serializer = RefreshTokenSerializer(data=request.data)
+        if not serializer.is_valid():
+            return validation_error(serializer.errors)
         try:
-            payload = decode_refresh_token(refresh_token)
+            payload = decode_refresh_token(serializer.validated_data["refresh_token"])
         except TokenError as exc:
             return auth_error(str(exc))
 
@@ -233,16 +185,24 @@ class RefreshTokenView(APIView):
             user = User.objects.get(pk=int(user_id), is_active=True)
         except (User.DoesNotExist, ValueError):
             return auth_error("User not found.")
-        tokens = issue_token_pair_for_user(user)
-        return success({"tokens": tokens})
+        return success({"tokens": issue_token_pair_for_user(user)})
 
 
 @method_decorator(csrf_exempt, name="dispatch")
 class LogoutView(APIView):
+    authentication_classes: list = []
+    permission_classes: list = []
+
+    @extend_schema(
+        tags=["Auth"],
+        summary="Logout (optionally revoke the refresh token)",
+        request=LogoutSerializer,
+        responses={200: OpenApiResponse(description="Logged out")},
+    )
     def post(self, request: HttpRequest):
-        form = LogoutForm(_json_body(request))
-        if form.is_valid():
-            refresh_token = form.cleaned_data.get("refresh_token")
+        serializer = LogoutSerializer(data=request.data)
+        if serializer.is_valid():
+            refresh_token = serializer.validated_data.get("refresh_token")
             if refresh_token:
                 try:
                     payload = decode_refresh_token(refresh_token)
@@ -253,45 +213,179 @@ class LogoutView(APIView):
         return success({"detail": "Logged out successfully."})
 
 
-# ---------------------------------------------------------------------------
-# GET  /api/v1/auth/me/      — full profile
-# PATCH /api/v1/auth/me/     — update profile
-# ---------------------------------------------------------------------------
+# ═══════════════════════════════════════════════════════════════════════════
+# PHONE VERIFICATION
+# ═══════════════════════════════════════════════════════════════════════════
 
+
+@method_decorator(csrf_exempt, name="dispatch")
+class PhoneSubmitView(APIView):
+    """Screen: Signup phone number — saves phone & dispatches OTP."""
+
+    @extend_schema(
+        tags=["Auth — Phone"],
+        summary="Save phone number and send 4-digit OTP",
+        request=PhoneSubmitSerializer,
+        responses={200: OpenApiResponse(description="OTP dispatched")},
+    )
+    def post(self, request: HttpRequest):
+        user, err = bearer_auth(request)
+        if err:
+            return err
+
+        serializer = PhoneSubmitSerializer(data=request.data)
+        if not serializer.is_valid():
+            return validation_error(serializer.errors)
+
+        data = serializer.validated_data
+        user.phone_number = data["phone_number"]
+        user.phone_country_code = data["phone_country_code"]
+        user.save(update_fields=["phone_number", "phone_country_code"])
+
+        full_phone = f"{user.phone_country_code}{user.phone_number}"
+        code = generate_otp("phone_verify", full_phone)
+        if code is None:
+            return rate_limited("Please wait before requesting a new code.")
+
+        # TODO(integration): send via Twilio once TWILIO_* env vars are wired.
+        logger.info("Phone OTP for %s: %s", full_phone, code)
+
+        return success({"detail": "Verification code sent.", "phone_number": user.phone_number})
+
+
+@method_decorator(csrf_exempt, name="dispatch")
+class PhoneVerifyView(APIView):
+    """Screen: Phone Number Verification — 4-digit OTP entry."""
+
+    @extend_schema(
+        tags=["Auth — Phone"],
+        summary="Verify the 4-digit phone OTP",
+        request=OTPVerifySerializer,
+        responses={200: UserSerializer},
+    )
+    def post(self, request: HttpRequest):
+        user, err = bearer_auth(request)
+        if err:
+            return err
+
+        serializer = OTPVerifySerializer(data=request.data)
+        if not serializer.is_valid():
+            return validation_error(serializer.errors)
+
+        if not user.phone_number:
+            return error(
+                "No phone number on file. Submit phone number first.",
+                code=VALIDATION_ERROR,
+                status=400,
+            )
+
+        full_phone = f"{user.phone_country_code}{user.phone_number}"
+        if not verify_otp("phone_verify", full_phone, serializer.validated_data["code"]):
+            return error(
+                "Invalid or expired verification code.",
+                code=VALIDATION_ERROR,
+                status=400,
+            )
+
+        user.phone_verified_at = timezone.now()
+        if user.onboarding_step == User.OnboardingStep.REGISTERED:
+            user.onboarding_step = User.OnboardingStep.PHONE_VERIFIED
+        user.save(update_fields=["phone_verified_at", "onboarding_step"])
+
+        return success({"detail": "Phone verified successfully.", "user": _serialize_user(user)})
+
+
+@method_decorator(csrf_exempt, name="dispatch")
+class OTPResendView(APIView):
+    """Resend OTP for phone / email / password reset flows."""
+
+    @extend_schema(
+        tags=["Auth — Phone"],
+        summary="Resend an OTP",
+        request=OTPResendSerializer,
+        responses={200: OpenApiResponse(description="OTP dispatched")},
+    )
+    def post(self, request: HttpRequest):
+        user, err = bearer_auth(request)
+        if err:
+            return err
+
+        serializer = OTPResendSerializer(data=request.data)
+        if not serializer.is_valid():
+            return validation_error(serializer.errors)
+
+        purpose = serializer.validated_data["purpose"]
+        if purpose == "phone_verify":
+            if not user.phone_number:
+                return error("No phone number on file.", code=VALIDATION_ERROR, status=400)
+            identifier = f"{user.phone_country_code}{user.phone_number}"
+        else:
+            identifier = user.email
+
+        code = generate_otp(purpose, identifier)
+        if code is None:
+            return rate_limited("Please wait before requesting a new code.")
+
+        logger.info("OTP resend [%s] for %s: %s", purpose, identifier, code)
+        return success({"detail": "Verification code sent."})
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# PROFILE — /me/
+# ═══════════════════════════════════════════════════════════════════════════
+
+
+@method_decorator(csrf_exempt, name="dispatch")
 class MeView(APIView):
+    """Screen: Welcome / Profile — fetch + partial update."""
+
+    @extend_schema(tags=["Profile"], summary="Get authenticated user", responses={200: UserSerializer})
     def get(self, request: HttpRequest):
         user, err = bearer_auth(request)
         if err:
             return err
-        return success(_user_data(user))
+        return success(_serialize_user(user))
 
+    @extend_schema(
+        tags=["Profile"],
+        summary="Partial update of the authenticated user",
+        request=ProfileUpdateSerializer,
+        responses={200: UserSerializer},
+    )
     def patch(self, request: HttpRequest):
         user, err = bearer_auth(request)
         if err:
             return err
-        form = ProfileUpdateForm(_json_body(request))
-        if not form.is_valid():
-            return validation_error(form.errors.get_json_data())
 
-        update_fields = []
-        for field in ("name", "phone_country_code", "phone_number", "marketing_consent"):
-            value = form.cleaned_data.get(field)
-            if value is not None and value != "":
-                setattr(user, field, value)
-                update_fields.append(field)
+        serializer = ProfileUpdateSerializer(data=request.data, partial=True)
+        if not serializer.is_valid():
+            return validation_error(serializer.errors)
+
+        update_fields: list[str] = []
+        for field, value in serializer.validated_data.items():
+            if value is None or value == "":
+                continue
+            setattr(user, field, value)
+            update_fields.append(field)
 
         if update_fields:
             user.save(update_fields=update_fields)
 
-        return success(_user_data(user))
+        return success(_serialize_user(user))
 
 
-# ---------------------------------------------------------------------------
-# GET  /api/v1/auth/onboarding/status/
-# POST /api/v1/auth/onboarding/advance/
-# ---------------------------------------------------------------------------
+# ═══════════════════════════════════════════════════════════════════════════
+# ONBOARDING
+# ═══════════════════════════════════════════════════════════════════════════
 
+
+@method_decorator(csrf_exempt, name="dispatch")
 class OnboardingStatusView(APIView):
+    @extend_schema(
+        tags=["Onboarding"],
+        summary="Get onboarding progress",
+        responses={200: OpenApiResponse(description="Onboarding step + per-step boolean map")},
+    )
     def get(self, request: HttpRequest):
         user, err = bearer_auth(request)
         if err:
@@ -331,7 +425,7 @@ class OnboardingStatusView(APIView):
 
 @method_decorator(csrf_exempt, name="dispatch")
 class OnboardingAdvanceView(APIView):
-    """Advance onboarding to the next step. Called by frontend after each flow completes."""
+    """Advance the onboarding state machine."""
 
     STEP_ORDER = [
         User.OnboardingStep.REGISTERED,
@@ -343,15 +437,23 @@ class OnboardingAdvanceView(APIView):
         User.OnboardingStep.COMPLETED,
     ]
 
+    @extend_schema(
+        tags=["Onboarding"],
+        summary="Advance to next (or explicit) onboarding step",
+        request=OnboardingAdvanceSerializer,
+        responses={200: OpenApiResponse(description="New onboarding_step + is_complete flag")},
+    )
     def post(self, request: HttpRequest):
         user, err = bearer_auth(request)
         if err:
             return err
 
-        body = _json_body(request)
-        target_step = body.get("step")
+        serializer = OnboardingAdvanceSerializer(data=request.data)
+        if not serializer.is_valid():
+            return validation_error(serializer.errors)
 
-        if target_step and target_step in User.OnboardingStep.values:
+        target_step = serializer.validated_data.get("step")
+        if target_step:
             user.onboarding_step = target_step
         else:
             try:
@@ -373,28 +475,32 @@ class OnboardingAdvanceView(APIView):
         })
 
 
-# ---------------------------------------------------------------------------
-# Password management
-# ---------------------------------------------------------------------------
+# ═══════════════════════════════════════════════════════════════════════════
+# PASSWORD — Change + Forgot (OTP flow)
+# ═══════════════════════════════════════════════════════════════════════════
+
 
 @method_decorator(csrf_exempt, name="dispatch")
 class PasswordChangeApiView(APIView):
+    @extend_schema(
+        tags=["Password"],
+        summary="Authenticated password change",
+        request=PasswordChangeSerializer,
+        responses={200: DetailResponseSerializer},
+    )
     def post(self, request: HttpRequest):
         user, err = bearer_auth(request)
         if err:
             return err
-        form = PasswordChangeForm(_json_body(request))
-        if not form.is_valid():
-            return validation_error(form.errors.get_json_data())
-        if not user.check_password(form.cleaned_data["current_password"]):
+
+        serializer = PasswordChangeSerializer(data=request.data)
+        if not serializer.is_valid():
+            return validation_error(serializer.errors)
+
+        if not user.check_password(serializer.validated_data["current_password"]):
             return error("Current password is incorrect.", code=VALIDATION_ERROR, status=400)
 
-        new_password = form.cleaned_data["new_password"]
-        try:
-            validate_password(new_password, user)
-        except ValidationError as exc:
-            return validation_error({"new_password": exc.messages})
-        user.set_password(new_password)
+        user.set_password(serializer.validated_data["new_password"])
         user.save(update_fields=["password"])
         update_session_auth_hash(request, user)
         return success({"detail": "Password changed successfully."})
@@ -402,70 +508,118 @@ class PasswordChangeApiView(APIView):
 
 @method_decorator(csrf_exempt, name="dispatch")
 class PasswordResetRequestView(APIView):
-    """Forgot Password — sends OTP to email."""
+    """
+    Screen: Forgot Password — accepts email OR phone number.
 
+    Always returns success to avoid user enumeration.
+    """
+
+    authentication_classes: list = []
+    permission_classes: list = []
+
+    @extend_schema(
+        tags=["Password"],
+        summary="Request a password reset OTP (email or phone)",
+        request=PasswordResetRequestSerializer,
+        responses={200: DetailResponseSerializer},
+    )
     def post(self, request: HttpRequest):
-        form = PasswordResetRequestForm(_json_body(request))
-        if not form.is_valid():
-            return validation_error(form.errors.get_json_data())
+        serializer = PasswordResetRequestSerializer(data=request.data)
+        if not serializer.is_valid():
+            return validation_error(serializer.errors)
 
-        email = form.cleaned_data["email"]
+        request_password_reset_otp(serializer.validated_data["identifier"])
 
-        code = generate_otp("password_reset", email)
-        if code:
-            logger.info("Password reset OTP for %s: %s", email, code)
+        return success({
+            "detail": "If an account matches, a reset code has been sent.",
+        })
 
-        send_password_reset_email(email)
 
-        return success({"detail": "If the account exists, password reset instructions have been sent."})
+@method_decorator(csrf_exempt, name="dispatch")
+class PasswordResetVerifyView(APIView):
+    """
+    Screen: Verify Email (4-digit OTP).
+
+    On success returns a short-lived reset_token used by the confirm step.
+    """
+
+    authentication_classes: list = []
+    permission_classes: list = []
+
+    @extend_schema(
+        tags=["Password"],
+        summary="Verify the password reset OTP",
+        request=PasswordResetVerifySerializer,
+        responses={
+            200: OpenApiResponse(description="Returns reset_token (5 min TTL)"),
+        },
+    )
+    def post(self, request: HttpRequest):
+        serializer = PasswordResetVerifySerializer(data=request.data)
+        if not serializer.is_valid():
+            return validation_error(serializer.errors)
+
+        reset_token = verify_password_reset_otp(
+            identifier=serializer.validated_data["identifier"],
+            code=serializer.validated_data["code"],
+        )
+        if not reset_token:
+            return error(
+                "Invalid or expired verification code.",
+                code=VALIDATION_ERROR,
+                status=400,
+            )
+        return success({"reset_token": reset_token, "expires_in": 300})
 
 
 @method_decorator(csrf_exempt, name="dispatch")
 class PasswordResetConfirmView(APIView):
+    """Set new password using the reset_token from the verify step."""
+
+    authentication_classes: list = []
+    permission_classes: list = []
+
+    @extend_schema(
+        tags=["Password"],
+        summary="Confirm password reset using reset_token",
+        request=PasswordResetConfirmSerializer,
+        responses={200: DetailResponseSerializer},
+    )
     def post(self, request: HttpRequest):
-        form = PasswordResetConfirmForm(_json_body(request))
-        if not form.is_valid():
-            return validation_error(form.errors.get_json_data())
-        new_password = form.cleaned_data["new_password"]
-        try:
-            validate_password(new_password)
-        except ValidationError as exc:
-            return validation_error({"new_password": exc.messages})
-        is_reset = reset_password(
-            uid=form.cleaned_data["uid"],
-            token=form.cleaned_data["token"],
-            new_password=new_password,
+        serializer = PasswordResetConfirmSerializer(data=request.data)
+        if not serializer.is_valid():
+            return validation_error(serializer.errors)
+
+        ok = confirm_password_reset(
+            reset_token=serializer.validated_data["reset_token"],
+            new_password=serializer.validated_data["new_password"],
         )
-        if not is_reset:
-            return error("Invalid reset token.", code=VALIDATION_ERROR, status=400)
+        if not ok:
+            return error(
+                "Invalid or expired reset token.",
+                code=VALIDATION_ERROR,
+                status=400,
+            )
         return success({"detail": "Password reset successful."})
 
 
-# ╔══════════════════════════════════════════════════════════════════════════╗
-# ║  SHARED ACCESS / COUPLES                                                 ║
-# ╚══════════════════════════════════════════════════════════════════════════╝
-
-from credit_clear.users.models import SharedAccess
-from credit_clear.users.api.serializers import SharedAccessInviteSerializer
-from credit_clear.users.api.serializers import SharedAccessListSerializer
-from credit_clear.users.api.serializers import SharedAccessSerializer
+# ═══════════════════════════════════════════════════════════════════════════
+# SHARED ACCESS / COUPLES
+# ═══════════════════════════════════════════════════════════════════════════
 
 
 @method_decorator(csrf_exempt, name="dispatch")
 class SharedAccessListView(APIView):
-    """
-    GET  /api/v1/users/shared/
-    POST /api/v1/users/shared/     (invite a partner)
-
-    GET returns both sent and received invitations.
-    """
-
-    def get(self, request):
-        user, err_resp = bearer_auth(request)
-        if err_resp:
-            return err_resp
-
-        from django.db.models import Q
+    @extend_schema(
+        tags=["Shared Access"],
+        summary="List sent & received shares",
+        operation_id="auth_shared_list",
+        responses={200: SharedAccessListSerializer(many=True)},
+    )
+    def get(self, request: HttpRequest):
+        user, err = bearer_auth(request)
+        if err:
+            return err
 
         qs = (
             SharedAccess.objects
@@ -478,35 +632,35 @@ class SharedAccessListView(APIView):
         if status_filter:
             qs = qs.filter(status=status_filter)
 
-        serializer = SharedAccessListSerializer(qs[:50], many=True)
-        return success(serializer.data)
+        return success(SharedAccessListSerializer(qs[:50], many=True).data)
 
-    def post(self, request):
-        user, err_resp = bearer_auth(request)
-        if err_resp:
-            return err_resp
+    @extend_schema(
+        tags=["Shared Access"],
+        summary="Invite a partner to share access",
+        request=SharedAccessInviteSerializer,
+        responses={201: SharedAccessSerializer},
+    )
+    def post(self, request: HttpRequest):
+        user, err = bearer_auth(request)
+        if err:
+            return err
 
         serializer = SharedAccessInviteSerializer(data=request.data)
         if not serializer.is_valid():
             return validation_error(serializer.errors)
 
         partner_email = serializer.validated_data["partner_email"]
-
         if partner_email == user.email:
             return validation_error({"partner_email": "Cannot share with yourself."})
 
-        # Check for existing pending/accepted invite
-        existing = SharedAccess.objects.filter(
+        exists = SharedAccess.objects.filter(
             owner=user,
             partner_email=partner_email,
             status__in=[SharedAccess.Status.PENDING, SharedAccess.Status.ACCEPTED],
         ).exists()
-        if existing:
-            from credit_clear.utils.response import conflict
+        if exists:
             return conflict("An active invitation already exists for this email.")
 
-        # Resolve partner user if they exist
-        User = get_user_model()
         try:
             partner_user = User.objects.get(email=partner_email)
         except User.DoesNotExist:
@@ -523,30 +677,24 @@ class SharedAccessListView(APIView):
             share_accounts=serializer.validated_data["share_accounts"],
             share_credit_score=serializer.validated_data["share_credit_score"],
         )
-
         return created(SharedAccessSerializer(shared).data)
 
 
 @method_decorator(csrf_exempt, name="dispatch")
 class SharedAccessDetailView(APIView):
-    """
-    GET    /api/v1/users/shared/{id}/
-    PATCH  /api/v1/users/shared/{id}/   (update permissions)
-    """
-
-    def get(self, request, pk: int):
-        user, err_resp = bearer_auth(request)
-        if err_resp:
-            return err_resp
-
-        from django.db.models import Q
+    @extend_schema(
+        tags=["Shared Access"],
+        summary="Retrieve a single share",
+        operation_id="auth_shared_retrieve",
+        responses={200: SharedAccessSerializer},
+    )
+    def get(self, request: HttpRequest, pk: int):
+        user, err = bearer_auth(request)
+        if err:
+            return err
 
         try:
-            shared = (
-                SharedAccess.objects
-                .select_related("owner")
-                .get(pk=pk)
-            )
+            shared = SharedAccess.objects.select_related("owner").get(pk=pk)
         except SharedAccess.DoesNotExist:
             return not_found("Shared access not found.")
 
@@ -555,10 +703,16 @@ class SharedAccessDetailView(APIView):
 
         return success(SharedAccessSerializer(shared).data)
 
-    def patch(self, request, pk: int):
-        user, err_resp = bearer_auth(request)
-        if err_resp:
-            return err_resp
+    @extend_schema(
+        tags=["Shared Access"],
+        summary="Update share permissions (owner only)",
+        request=SharedAccessSerializer,
+        responses={200: SharedAccessSerializer},
+    )
+    def patch(self, request: HttpRequest, pk: int):
+        user, err = bearer_auth(request)
+        if err:
+            return err
 
         try:
             shared = SharedAccess.objects.get(pk=pk, owner=user)
@@ -568,27 +722,26 @@ class SharedAccessDetailView(APIView):
         serializer = SharedAccessSerializer(shared, data=request.data, partial=True)
         if not serializer.is_valid():
             return validation_error(serializer.errors)
-
         serializer.save()
         return success(serializer.data)
 
 
 @method_decorator(csrf_exempt, name="dispatch")
 class SharedAccessAcceptView(APIView):
-    """
-    POST /api/v1/users/shared/{id}/accept/
-    Partner accepts the invitation.
-    """
-
-    def post(self, request, pk: int):
-        user, err_resp = bearer_auth(request)
-        if err_resp:
-            return err_resp
+    @extend_schema(
+        tags=["Shared Access"],
+        summary="Partner accepts the invitation",
+        request=None,
+        responses={200: SharedAccessSerializer},
+    )
+    def post(self, request: HttpRequest, pk: int):
+        user, err = bearer_auth(request)
+        if err:
+            return err
 
         try:
             shared = SharedAccess.objects.get(pk=pk, partner=user)
         except SharedAccess.DoesNotExist:
-            # Also try matching by partner_email
             try:
                 shared = SharedAccess.objects.get(pk=pk, partner_email=user.email)
             except SharedAccess.DoesNotExist:
@@ -601,21 +754,21 @@ class SharedAccessAcceptView(APIView):
         shared.partner = user
         shared.accepted_at = timezone.now()
         shared.save(update_fields=["status", "partner", "accepted_at"])
-
         return success(SharedAccessSerializer(shared).data)
 
 
 @method_decorator(csrf_exempt, name="dispatch")
 class SharedAccessDeclineView(APIView):
-    """
-    POST /api/v1/users/shared/{id}/decline/
-    Partner declines the invitation.
-    """
-
-    def post(self, request, pk: int):
-        user, err_resp = bearer_auth(request)
-        if err_resp:
-            return err_resp
+    @extend_schema(
+        tags=["Shared Access"],
+        summary="Partner declines the invitation",
+        request=None,
+        responses={200: DetailResponseSerializer},
+    )
+    def post(self, request: HttpRequest, pk: int):
+        user, err = bearer_auth(request)
+        if err:
+            return err
 
         try:
             shared = SharedAccess.objects.get(pk=pk, partner_email=user.email)
@@ -627,21 +780,21 @@ class SharedAccessDeclineView(APIView):
 
         shared.status = SharedAccess.Status.DECLINED
         shared.save(update_fields=["status"])
-
         return success({"detail": "Invitation declined."})
 
 
 @method_decorator(csrf_exempt, name="dispatch")
 class SharedAccessRevokeView(APIView):
-    """
-    POST /api/v1/users/shared/{id}/revoke/
-    Owner revokes access.
-    """
-
-    def post(self, request, pk: int):
-        user, err_resp = bearer_auth(request)
-        if err_resp:
-            return err_resp
+    @extend_schema(
+        tags=["Shared Access"],
+        summary="Owner revokes access",
+        request=None,
+        responses={200: DetailResponseSerializer},
+    )
+    def post(self, request: HttpRequest, pk: int):
+        user, err = bearer_auth(request)
+        if err:
+            return err
 
         try:
             shared = SharedAccess.objects.get(pk=pk, owner=user)
@@ -654,48 +807,37 @@ class SharedAccessRevokeView(APIView):
         shared.status = SharedAccess.Status.REVOKED
         shared.revoked_at = timezone.now()
         shared.save(update_fields=["status", "revoked_at"])
-
         return success({"detail": "Access revoked."})
 
 
-# ╔══════════════════════════════════════════════════════════════════════════╗
-# ║  APP SETTINGS                                                            ║
-# ╚══════════════════════════════════════════════════════════════════════════╝
-
-from credit_clear.users.models import UserAppSettings
-from credit_clear.users.api.serializers import UserAppSettingsSerializer
+# ═══════════════════════════════════════════════════════════════════════════
+# APP SETTINGS
+# ═══════════════════════════════════════════════════════════════════════════
 
 
 @method_decorator(csrf_exempt, name="dispatch")
 class AppSettingsView(APIView):
-    """
-    GET  /api/v1/users/settings/
-    PATCH /api/v1/users/settings/
-
-    Get or update user app settings (push, dark mode, AI automation, etc.)
-    Auto-creates settings on first GET if they don't exist.
-    """
-
-    def get(self, request):
-        user, err_resp = bearer_auth(request)
-        if err_resp:
-            return err_resp
-
+    @extend_schema(tags=["App Settings"], summary="Get app settings", responses={200: UserAppSettingsSerializer})
+    def get(self, request: HttpRequest):
+        user, err = bearer_auth(request)
+        if err:
+            return err
         settings_obj, _ = UserAppSettings.objects.get_or_create(user=user)
-        serializer = UserAppSettingsSerializer(settings_obj)
-        return success(serializer.data)
+        return success(UserAppSettingsSerializer(settings_obj).data)
 
-    def patch(self, request):
-        user, err_resp = bearer_auth(request)
-        if err_resp:
-            return err_resp
-
+    @extend_schema(
+        tags=["App Settings"],
+        summary="Update app settings",
+        request=UserAppSettingsSerializer,
+        responses={200: UserAppSettingsSerializer},
+    )
+    def patch(self, request: HttpRequest):
+        user, err = bearer_auth(request)
+        if err:
+            return err
         settings_obj, _ = UserAppSettings.objects.get_or_create(user=user)
-        serializer = UserAppSettingsSerializer(
-            settings_obj, data=request.data, partial=True,
-        )
+        serializer = UserAppSettingsSerializer(settings_obj, data=request.data, partial=True)
         if not serializer.is_valid():
             return validation_error(serializer.errors)
-
         serializer.save()
         return success(serializer.data)

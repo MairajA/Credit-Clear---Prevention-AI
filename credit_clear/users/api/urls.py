@@ -1,5 +1,6 @@
 from django.urls import path
 
+from credit_clear.users.api.views import AppSettingsView
 from credit_clear.users.api.views import LoginView
 from credit_clear.users.api.views import LogoutView
 from credit_clear.users.api.views import MeView
@@ -9,6 +10,7 @@ from credit_clear.users.api.views import OnboardingStatusView
 from credit_clear.users.api.views import PasswordChangeApiView
 from credit_clear.users.api.views import PasswordResetConfirmView
 from credit_clear.users.api.views import PasswordResetRequestView
+from credit_clear.users.api.views import PasswordResetVerifyView
 from credit_clear.users.api.views import PhoneSubmitView
 from credit_clear.users.api.views import PhoneVerifyView
 from credit_clear.users.api.views import RefreshTokenView
@@ -17,7 +19,6 @@ from credit_clear.users.api.views import SharedAccessAcceptView
 from credit_clear.users.api.views import SharedAccessDeclineView
 from credit_clear.users.api.views import SharedAccessDetailView
 from credit_clear.users.api.views import SharedAccessListView
-from credit_clear.users.api.views import AppSettingsView
 from credit_clear.users.api.views import SharedAccessRevokeView
 
 app_name = "users_api"
@@ -38,9 +39,10 @@ urlpatterns = [
     # Onboarding progress
     path("onboarding/status/", OnboardingStatusView.as_view(), name="onboarding_status"),
     path("onboarding/advance/", OnboardingAdvanceView.as_view(), name="onboarding_advance"),
-    # Password
+    # Password — change + OTP-based forgot-password flow
     path("password/change/", PasswordChangeApiView.as_view(), name="password_change"),
     path("password/reset/request/", PasswordResetRequestView.as_view(), name="password_reset_request"),
+    path("password/reset/verify/", PasswordResetVerifyView.as_view(), name="password_reset_verify"),
     path("password/reset/confirm/", PasswordResetConfirmView.as_view(), name="password_reset_confirm"),
     # Shared Access / Couples
     path("shared/", SharedAccessListView.as_view(), name="shared_list"),

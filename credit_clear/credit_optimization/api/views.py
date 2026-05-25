@@ -7,6 +7,9 @@ from django.db.models import Sum
 from django.utils import timezone
 from django.utils.decorators import method_decorator
 from django.views.decorators.csrf import csrf_exempt
+from drf_spectacular.utils import OpenApiParameter
+from drf_spectacular.utils import OpenApiResponse
+from drf_spectacular.utils import extend_schema
 from rest_framework.views import APIView
 
 from credit_clear.credit_optimization.models import BillNegotiationResult
@@ -30,6 +33,8 @@ from .serializers import CancellationRequestListSerializer
 from .serializers import CancellationRequestSerializer
 from .serializers import BureauDisputeListSerializer
 from .serializers import BureauDisputeSerializer
+from .serializers import DisputeCenterResponseSerializer
+from .serializers import ReportDisputeOrFraudSerializer
 from .serializers import CreditBuildingProductListSerializer
 from .serializers import CreditBuildingProductSerializer
 from .serializers import FraudAlertListSerializer
@@ -51,13 +56,15 @@ logger = logging.getLogger(__name__)
 
 @method_decorator(csrf_exempt, name="dispatch")
 class OptimizationCaseListView(APIView):
-    """
-    GET  /api/v1/credit-optimization/cases/
-    POST /api/v1/credit-optimization/cases/
-
-    Query params (GET): case_type, status
-    """
-
+    @extend_schema(
+        tags=["Credit Optimization — Cases"],
+        summary="List optimization cases",
+        parameters=[
+            OpenApiParameter(name="case_type", required=False, type=str),
+            OpenApiParameter(name="status", required=False, type=str),
+        ],
+        responses={200: OptimizationCaseListSerializer(many=True)},
+    )
     def get(self, request):
         user, err = bearer_auth(request)
         if err:
@@ -76,6 +83,12 @@ class OptimizationCaseListView(APIView):
         serializer = OptimizationCaseListSerializer(qs[:100], many=True)
         return success(serializer.data)
 
+    @extend_schema(
+        tags=["Credit Optimization — Cases"],
+        summary="Create an optimization case",
+        request=OptimizationCaseSerializer,
+        responses={201: OptimizationCaseSerializer},
+    )
     def post(self, request):
         user, err = bearer_auth(request)
         if err:
@@ -90,10 +103,11 @@ class OptimizationCaseListView(APIView):
 
 
 class OptimizationCaseDetailView(APIView):
-    """
-    GET /api/v1/credit-optimization/cases/{id}/
-    """
-
+    @extend_schema(
+        tags=["Credit Optimization — Cases"],
+        summary="Get an optimization case",
+        responses={200: OptimizationCaseSerializer},
+    )
     def get(self, request, pk: int):
         user, err = bearer_auth(request)
         if err:
@@ -115,13 +129,15 @@ class OptimizationCaseDetailView(APIView):
 
 @method_decorator(csrf_exempt, name="dispatch")
 class BureauDisputeListView(APIView):
-    """
-    GET  /api/v1/credit-optimization/disputes/
-    POST /api/v1/credit-optimization/disputes/
-
-    Query params (GET): bureau, status
-    """
-
+    @extend_schema(
+        tags=["Credit Optimization — Disputes"],
+        summary="List bureau disputes",
+        parameters=[
+            OpenApiParameter(name="bureau", required=False, type=str),
+            OpenApiParameter(name="status", required=False, type=str),
+        ],
+        responses={200: BureauDisputeListSerializer(many=True)},
+    )
     def get(self, request):
         user, err = bearer_auth(request)
         if err:
@@ -145,6 +161,12 @@ class BureauDisputeListView(APIView):
         serializer = BureauDisputeListSerializer(qs[:100], many=True)
         return success(serializer.data)
 
+    @extend_schema(
+        tags=["Credit Optimization — Disputes"],
+        summary="Create a bureau dispute",
+        request=BureauDisputeSerializer,
+        responses={201: BureauDisputeSerializer},
+    )
     def post(self, request):
         user, err = bearer_auth(request)
         if err:
@@ -164,10 +186,11 @@ class BureauDisputeListView(APIView):
 
 
 class BureauDisputeDetailView(APIView):
-    """
-    GET /api/v1/credit-optimization/disputes/{id}/
-    """
-
+    @extend_schema(
+        tags=["Credit Optimization — Disputes"],
+        summary="Get a bureau dispute",
+        responses={200: BureauDisputeSerializer},
+    )
     def get(self, request, pk: int):
         user, err = bearer_auth(request)
         if err:
@@ -183,11 +206,12 @@ class BureauDisputeDetailView(APIView):
 
 
 class BureauDisputeSubmitView(APIView):
-    """
-    PATCH /api/v1/credit-optimization/disputes/{id}/submit/
-    Submit a draft dispute to the bureau.
-    """
-
+    @extend_schema(
+        tags=["Credit Optimization — Disputes"],
+        summary="Submit a draft dispute to the bureau",
+        request=None,
+        responses={200: BureauDisputeSerializer},
+    )
     def patch(self, request, pk: int):
         user, err = bearer_auth(request)
         if err:
@@ -215,11 +239,12 @@ class BureauDisputeSubmitView(APIView):
 
 
 class BureauDisputeEscalateView(APIView):
-    """
-    PATCH /api/v1/credit-optimization/disputes/{id}/escalate/
-    Escalate a dispute to CFPB.
-    """
-
+    @extend_schema(
+        tags=["Credit Optimization — Disputes"],
+        summary="Escalate a dispute (to CFPB)",
+        request=None,
+        responses={200: BureauDisputeSerializer},
+    )
     def patch(self, request, pk: int):
         user, err = bearer_auth(request)
         if err:
@@ -255,13 +280,15 @@ class BureauDisputeEscalateView(APIView):
 
 @method_decorator(csrf_exempt, name="dispatch")
 class NegotiationOfferListView(APIView):
-    """
-    GET  /api/v1/credit-optimization/offers/
-    POST /api/v1/credit-optimization/offers/
-
-    Query params (GET): offer_type, status
-    """
-
+    @extend_schema(
+        tags=["Credit Optimization — Negotiation Offers"],
+        summary="List negotiation offers",
+        parameters=[
+            OpenApiParameter(name="offer_type", required=False, type=str),
+            OpenApiParameter(name="status", required=False, type=str),
+        ],
+        responses={200: NegotiationOfferListSerializer(many=True)},
+    )
     def get(self, request):
         user, err = bearer_auth(request)
         if err:
@@ -285,6 +312,12 @@ class NegotiationOfferListView(APIView):
         serializer = NegotiationOfferListSerializer(qs[:100], many=True)
         return success(serializer.data)
 
+    @extend_schema(
+        tags=["Credit Optimization — Negotiation Offers"],
+        summary="Create a negotiation offer",
+        request=NegotiationOfferSerializer,
+        responses={201: NegotiationOfferSerializer},
+    )
     def post(self, request):
         user, err = bearer_auth(request)
         if err:
@@ -303,10 +336,11 @@ class NegotiationOfferListView(APIView):
 
 
 class NegotiationOfferDetailView(APIView):
-    """
-    GET /api/v1/credit-optimization/offers/{id}/
-    """
-
+    @extend_schema(
+        tags=["Credit Optimization — Negotiation Offers"],
+        summary="Get a negotiation offer",
+        responses={200: NegotiationOfferSerializer},
+    )
     def get(self, request, pk: int):
         user, err = bearer_auth(request)
         if err:
@@ -331,12 +365,12 @@ class NegotiationOfferDetailView(APIView):
 
 
 class SettlementAgreementListView(APIView):
-    """
-    GET /api/v1/credit-optimization/settlements/
-
-    Query params: status
-    """
-
+    @extend_schema(
+        tags=["Credit Optimization — Settlements"],
+        summary="List settlement agreements",
+        parameters=[OpenApiParameter(name="status", required=False, type=str)],
+        responses={200: SettlementAgreementSerializer(many=True)},
+    )
     def get(self, request):
         user, err = bearer_auth(request)
         if err:
@@ -358,10 +392,11 @@ class SettlementAgreementListView(APIView):
 
 
 class SettlementAgreementDetailView(APIView):
-    """
-    GET /api/v1/credit-optimization/settlements/{id}/
-    """
-
+    @extend_schema(
+        tags=["Credit Optimization — Settlements"],
+        summary="Get a settlement agreement",
+        responses={200: SettlementAgreementSerializer},
+    )
     def get(self, request, pk: int):
         user, err = bearer_auth(request)
         if err:
@@ -386,12 +421,15 @@ class SettlementAgreementDetailView(APIView):
 
 
 class CreditBuildingProductListView(APIView):
-    """
-    GET /api/v1/credit-optimization/building-products/
-
-    Query params: product_type, enrollment_status
-    """
-
+    @extend_schema(
+        tags=["Credit Optimization — Building Products"],
+        summary="List credit building products",
+        parameters=[
+            OpenApiParameter(name="product_type", required=False, type=str),
+            OpenApiParameter(name="enrollment_status", required=False, type=str),
+        ],
+        responses={200: CreditBuildingProductListSerializer(many=True)},
+    )
     def get(self, request):
         user, err = bearer_auth(request)
         if err:
@@ -416,10 +454,11 @@ class CreditBuildingProductListView(APIView):
 
 
 class CreditBuildingProductDetailView(APIView):
-    """
-    GET /api/v1/credit-optimization/building-products/{id}/
-    """
-
+    @extend_schema(
+        tags=["Credit Optimization — Building Products"],
+        summary="Get a credit building product",
+        responses={200: CreditBuildingProductSerializer},
+    )
     def get(self, request, pk: int):
         user, err = bearer_auth(request)
         if err:
@@ -436,11 +475,12 @@ class CreditBuildingProductDetailView(APIView):
 
 @method_decorator(csrf_exempt, name="dispatch")
 class CreditBuildingProductApplyView(APIView):
-    """
-    PATCH /api/v1/credit-optimization/building-products/{id}/apply/
-    Mark a recommended product as applied.
-    """
-
+    @extend_schema(
+        tags=["Credit Optimization — Building Products"],
+        summary="Mark a recommended product as applied",
+        request=None,
+        responses={200: CreditBuildingProductSerializer},
+    )
     def patch(self, request, pk: int):
         user, err = bearer_auth(request)
         if err:
@@ -473,12 +513,16 @@ class CreditBuildingProductApplyView(APIView):
 
 
 class FraudAlertListView(APIView):
-    """
-    GET /api/v1/credit-optimization/fraud-alerts/
-
-    Query params: alert_type, severity, status
-    """
-
+    @extend_schema(
+        tags=["Credit Optimization — Fraud Alerts"],
+        summary="List fraud alerts",
+        parameters=[
+            OpenApiParameter(name="alert_type", required=False, type=str),
+            OpenApiParameter(name="severity", required=False, type=str),
+            OpenApiParameter(name="status", required=False, type=str),
+        ],
+        responses={200: FraudAlertListSerializer(many=True)},
+    )
     def get(self, request):
         user, err = bearer_auth(request)
         if err:
@@ -503,10 +547,11 @@ class FraudAlertListView(APIView):
 
 
 class FraudAlertDetailView(APIView):
-    """
-    GET /api/v1/credit-optimization/fraud-alerts/{id}/
-    """
-
+    @extend_schema(
+        tags=["Credit Optimization — Fraud Alerts"],
+        summary="Get a fraud alert",
+        responses={200: FraudAlertSerializer},
+    )
     def get(self, request, pk: int):
         user, err = bearer_auth(request)
         if err:
@@ -523,12 +568,7 @@ class FraudAlertDetailView(APIView):
 
 @method_decorator(csrf_exempt, name="dispatch")
 class FraudAlertUpdateStatusView(APIView):
-    """
-    PATCH /api/v1/credit-optimization/fraud-alerts/{id}/status/
-    Update fraud alert status.
-
-    Body: { "status": "investigating" | "disputed" | "resolved" | "false_positive" }
-    """
+    """Update fraud alert status (state-machine transitions enforced)."""
 
     ALLOWED_TRANSITIONS = {
         FraudAlert.AlertStatus.OPEN: {
@@ -546,6 +586,12 @@ class FraudAlertUpdateStatusView(APIView):
         },
     }
 
+    @extend_schema(
+        tags=["Credit Optimization — Fraud Alerts"],
+        summary="Transition a fraud alert status (investigating / disputed / resolved / false_positive)",
+        request=FraudAlertSerializer,
+        responses={200: FraudAlertSerializer},
+    )
     def patch(self, request, pk: int):
         user, err = bearer_auth(request)
         if err:
@@ -586,12 +632,15 @@ class FraudAlertUpdateStatusView(APIView):
 
 
 class BillNegotiationResultListView(APIView):
-    """
-    GET /api/v1/credit-optimization/bill-negotiations/
-
-    Query params: bill_type, status
-    """
-
+    @extend_schema(
+        tags=["Credit Optimization — Bill Negotiations"],
+        summary="List bill negotiation results",
+        parameters=[
+            OpenApiParameter(name="bill_type", required=False, type=str),
+            OpenApiParameter(name="status", required=False, type=str),
+        ],
+        responses={200: BillNegotiationResultListSerializer(many=True)},
+    )
     def get(self, request):
         user, err = bearer_auth(request)
         if err:
@@ -617,10 +666,11 @@ class BillNegotiationResultListView(APIView):
 
 
 class BillNegotiationResultDetailView(APIView):
-    """
-    GET /api/v1/credit-optimization/bill-negotiations/{id}/
-    """
-
+    @extend_schema(
+        tags=["Credit Optimization — Bill Negotiations"],
+        summary="Get a bill negotiation result",
+        responses={200: BillNegotiationResultSerializer},
+    )
     def get(self, request, pk: int):
         user, err = bearer_auth(request)
         if err:
@@ -646,13 +696,12 @@ class BillNegotiationResultDetailView(APIView):
 
 @method_decorator(csrf_exempt, name="dispatch")
 class CancellationRequestListView(APIView):
-    """
-    GET  /api/v1/credit-optimization/cancellations/
-    POST /api/v1/credit-optimization/cancellations/
-
-    Query params (GET): status
-    """
-
+    @extend_schema(
+        tags=["Credit Optimization — Cancellations"],
+        summary="List cancellation requests",
+        parameters=[OpenApiParameter(name="status", required=False, type=str)],
+        responses={200: CancellationRequestListSerializer(many=True)},
+    )
     def get(self, request):
         user, err = bearer_auth(request)
         if err:
@@ -667,6 +716,12 @@ class CancellationRequestListView(APIView):
         serializer = CancellationRequestListSerializer(qs[:100], many=True)
         return success(serializer.data)
 
+    @extend_schema(
+        tags=["Credit Optimization — Cancellations"],
+        summary="Open a subscription cancellation request",
+        request=CancellationRequestCreateSerializer,
+        responses={201: CancellationRequestSerializer},
+    )
     def post(self, request):
         user, err = bearer_auth(request)
         if err:
@@ -715,10 +770,11 @@ class CancellationRequestListView(APIView):
 
 
 class CancellationRequestDetailView(APIView):
-    """
-    GET /api/v1/credit-optimization/cancellations/{id}/
-    """
-
+    @extend_schema(
+        tags=["Credit Optimization — Cancellations"],
+        summary="Get a cancellation request",
+        responses={200: CancellationRequestSerializer},
+    )
     def get(self, request, pk: int):
         user, err = bearer_auth(request)
         if err:
@@ -735,11 +791,12 @@ class CancellationRequestDetailView(APIView):
 
 @method_decorator(csrf_exempt, name="dispatch")
 class CancellationRequestWithdrawView(APIView):
-    """
-    PATCH /api/v1/credit-optimization/cancellations/{id}/withdraw/
-    User withdraws (cancels) their cancellation request.
-    """
-
+    @extend_schema(
+        tags=["Credit Optimization — Cancellations"],
+        summary="Withdraw a cancellation request",
+        request=None,
+        responses={200: CancellationRequestSerializer},
+    )
     def patch(self, request, pk: int):
         user, err = bearer_auth(request)
         if err:
@@ -776,11 +833,11 @@ class CancellationRequestWithdrawView(APIView):
 
 
 class OptimizationDashboardView(APIView):
-    """
-    GET /api/v1/credit-optimization/dashboard/
-    Aggregated credit optimization overview.
-    """
-
+    @extend_schema(
+        tags=["Credit Optimization — Dashboard"],
+        summary="Aggregated credit optimization overview",
+        responses={200: OptimizationDashboardSerializer},
+    )
     def get(self, request):
         user, err = bearer_auth(request)
         if err:
@@ -838,3 +895,192 @@ class OptimizationDashboardView(APIView):
         }
         serializer = OptimizationDashboardSerializer(data)
         return success(serializer.data)
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# DISPUTE CENTER — Screen: Hub → Dispute Center
+# ═══════════════════════════════════════════════════════════════════════════
+
+
+# Status → display badge text. Kept here so the same label shows everywhere.
+_DISPUTE_LABELS = {
+    BureauDispute.DisputeStatus.DRAFT: "Draft",
+    BureauDispute.DisputeStatus.SUBMITTED: "Submitted",
+    BureauDispute.DisputeStatus.RESPONDED: "Responded",
+    BureauDispute.DisputeStatus.ESCALATED: "In progress",
+    BureauDispute.DisputeStatus.RESOLVED: "Resolved",
+}
+_FRAUD_LABELS = {
+    FraudAlert.AlertStatus.OPEN: "In progress",
+    FraudAlert.AlertStatus.INVESTIGATING: "Submitted",
+    FraudAlert.AlertStatus.DISPUTED: "Submitted",
+    FraudAlert.AlertStatus.RESOLVED: "Resolved",
+    FraudAlert.AlertStatus.FALSE_POSITIVE: "Closed",
+}
+
+_DISPUTE_ACTIVE = {
+    BureauDispute.DisputeStatus.DRAFT,
+    BureauDispute.DisputeStatus.SUBMITTED,
+    BureauDispute.DisputeStatus.RESPONDED,
+    BureauDispute.DisputeStatus.ESCALATED,
+}
+_FRAUD_ACTIVE = {
+    FraudAlert.AlertStatus.OPEN,
+    FraudAlert.AlertStatus.INVESTIGATING,
+    FraudAlert.AlertStatus.DISPUTED,
+}
+
+
+class DisputeCenterView(APIView):
+    """
+    Hub → Dispute Center. Tabs (All / Conflicts / Fraud) merge BureauDispute
+    and FraudAlert into a single feed so the frontend renders one list.
+    """
+
+    @extend_schema(
+        tags=["Credit Optimization — Dispute Center"],
+        summary="Combined dispute + fraud feed with All/Conflicts/Fraud tabs",
+        parameters=[
+            OpenApiParameter(
+                name="tab",
+                required=False,
+                type=str,
+                description="all | conflicts | fraud (default 'all')",
+            ),
+        ],
+        responses={200: DisputeCenterResponseSerializer},
+    )
+    def get(self, request):
+        user, err = bearer_auth(request)
+        if err:
+            return err
+
+        tab = request.query_params.get("tab", "all").lower()
+        if tab not in {"all", "conflicts", "fraud"}:
+            tab = "all"
+
+        items: list[dict] = []
+        active = 0
+        resolved = 0
+
+        if tab in ("all", "conflicts"):
+            disputes = (
+                BureauDispute.objects
+                .filter(case__user=user)
+                .select_related("case")
+                .order_by("-updated_at")
+            )
+            for d in disputes:
+                row = {
+                    "id": d.pk,
+                    "type": "conflict",
+                    "title": d.case.title if d.case else (d.account_name or "Dispute"),
+                    "description": d.dispute_reason,
+                    "status": d.status,
+                    "status_label": _DISPUTE_LABELS.get(d.status, d.get_status_display()),
+                    "bureau": d.bureau,
+                    "severity": None,
+                    "occurred_at": d.submitted_at or d.updated_at,
+                }
+                items.append(row)
+                if d.status in _DISPUTE_ACTIVE:
+                    active += 1
+                elif d.status == BureauDispute.DisputeStatus.RESOLVED:
+                    resolved += 1
+
+        if tab in ("all", "fraud"):
+            alerts = (
+                FraudAlert.objects
+                .filter(user=user)
+                .order_by("-detected_at")
+            )
+            for a in alerts:
+                row = {
+                    "id": a.pk,
+                    "type": "fraud",
+                    "title": a.title,
+                    "description": a.description,
+                    "status": a.status,
+                    "status_label": _FRAUD_LABELS.get(a.status, a.get_status_display()),
+                    "bureau": None,
+                    "severity": a.severity,
+                    "occurred_at": a.detected_at,
+                }
+                items.append(row)
+                if a.status in _FRAUD_ACTIVE:
+                    active += 1
+                elif a.status == FraudAlert.AlertStatus.RESOLVED:
+                    resolved += 1
+
+        items.sort(key=lambda x: x["occurred_at"] or "", reverse=True)
+
+        return success(DisputeCenterResponseSerializer({
+            "tab": tab,
+            "active_count": active,
+            "resolved_count": resolved,
+            "items": items,
+        }).data)
+
+
+@method_decorator(csrf_exempt, name="dispatch")
+class ReportDisputeOrFraudView(APIView):
+    """
+    Hub → Dispute Center → '+ Report a new Fraud or Dispute'.
+
+    `type=conflict` creates a BureauDispute (under an auto-created
+    OptimizationCase if none exists). `type=fraud` creates a FraudAlert.
+    """
+
+    @extend_schema(
+        tags=["Credit Optimization — Dispute Center"],
+        summary="Report a new dispute (conflict) or fraud alert",
+        request=ReportDisputeOrFraudSerializer,
+        responses={201: OpenApiResponse(description="type (conflict/fraud) + id + status")},
+    )
+    def post(self, request):
+        user, err = bearer_auth(request)
+        if err:
+            return err
+
+        serializer = ReportDisputeOrFraudSerializer(data=request.data)
+        if not serializer.is_valid():
+            return validation_error(serializer.errors)
+        data = serializer.validated_data
+
+        if data["type"] == "conflict":
+            case, _ = OptimizationCase.objects.get_or_create(
+                user=user,
+                case_type=OptimizationCase.CaseType.DISPUTE,
+                status__in=[
+                    OptimizationCase.CaseStatus.OPEN,
+                    OptimizationCase.CaseStatus.IN_PROGRESS,
+                ],
+                defaults={"title": data["title"], "status": OptimizationCase.CaseStatus.OPEN},
+            )
+            dispute = BureauDispute.objects.create(
+                case=case,
+                bureau=data["bureau"],
+                dispute_reason=data.get("description", "") or data["title"],
+                account_name=data.get("affected_account", ""),
+            )
+            return created({
+                "type": "conflict",
+                "id": dispute.pk,
+                "status": dispute.status,
+            })
+
+        # type == "fraud"
+        alert = FraudAlert.objects.create(
+            user=user,
+            alert_type=FraudAlert.AlertType.SUSPICIOUS_ACTIVITY,
+            severity=data.get("severity", FraudAlert.AlertSeverity.MEDIUM),
+            title=data["title"],
+            description=data.get("description", "") or data["title"],
+            affected_account=data.get("affected_account", ""),
+            status=FraudAlert.AlertStatus.OPEN,
+        )
+        return created({
+            "type": "fraud",
+            "id": alert.pk,
+            "status": alert.status,
+        })

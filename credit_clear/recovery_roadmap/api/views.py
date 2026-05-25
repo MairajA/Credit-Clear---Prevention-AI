@@ -8,6 +8,8 @@ from django.db.models import Sum
 from django.utils import timezone
 from django.utils.decorators import method_decorator
 from django.views.decorators.csrf import csrf_exempt
+from drf_spectacular.utils import OpenApiParameter
+from drf_spectacular.utils import extend_schema
 from rest_framework.views import APIView
 
 from credit_clear.recovery_roadmap.models import RoadmapAction
@@ -25,19 +27,18 @@ from .serializers import RoadmapProgressSerializer
 logger = logging.getLogger(__name__)
 
 
-# ╔══════════════════════════════════════════════════════════════════════════╗
-# ║  MILESTONES                                                              ║
-# ╚══════════════════════════════════════════════════════════════════════════╝
+# ═══════════════════════════════════════════════════════════════════════════
+# MILESTONES — Screen: 90 Days Plan tabs (Month 1 / Month 2 / Month 3)
+# ═══════════════════════════════════════════════════════════════════════════
 
 
 class MilestoneListView(APIView):
-    """
-    GET /api/v1/recovery-roadmap/milestones/
-    List all milestones for the user's active recovery plan.
-
-    Query params: status
-    """
-
+    @extend_schema(
+        tags=["Recovery Roadmap — Milestones"],
+        summary="List milestones with date range + progress + score impact (90 Days Plan tabs)",
+        parameters=[OpenApiParameter(name="status", required=False, type=str)],
+        responses={200: RoadmapMilestoneListSerializer(many=True)},
+    )
     def get(self, request):
         user, err = bearer_auth(request)
         if err:
@@ -46,6 +47,8 @@ class MilestoneListView(APIView):
         qs = (
             RoadmapMilestone.objects
             .filter(user=user)
+            .select_related("recovery_plan")
+            .prefetch_related("actions")
             .annotate(
                 action_count=Count("actions"),
                 completed_action_count=Count(
@@ -60,16 +63,15 @@ class MilestoneListView(APIView):
         if status_filter:
             qs = qs.filter(status=status_filter)
 
-        serializer = RoadmapMilestoneListSerializer(qs, many=True)
-        return success(serializer.data)
+        return success(RoadmapMilestoneListSerializer(qs, many=True).data)
 
 
 class MilestoneDetailView(APIView):
-    """
-    GET /api/v1/recovery-roadmap/milestones/{id}/
-    Get milestone with all its actions.
-    """
-
+    @extend_schema(
+        tags=["Recovery Roadmap — Milestones"],
+        summary="Milestone with all its actions",
+        responses={200: RoadmapMilestoneSerializer},
+    )
     def get(self, request, pk: int):
         user, err = bearer_auth(request)
         if err:
@@ -78,29 +80,30 @@ class MilestoneDetailView(APIView):
         try:
             milestone = (
                 RoadmapMilestone.objects
+                .select_related("recovery_plan")
                 .prefetch_related("actions")
                 .get(pk=pk, user=user)
             )
         except RoadmapMilestone.DoesNotExist:
             return not_found("Milestone not found.")
-
-        serializer = RoadmapMilestoneSerializer(milestone)
-        return success(serializer.data)
+        return success(RoadmapMilestoneSerializer(milestone).data)
 
 
-# ╔══════════════════════════════════════════════════════════════════════════╗
-# ║  ACTIONS                                                                 ║
-# ╚══════════════════════════════════════════════════════════════════════════╝
+# ═══════════════════════════════════════════════════════════════════════════
+# ACTIONS — individual recovery actions inside a milestone
+# ═══════════════════════════════════════════════════════════════════════════
 
 
 class ActionListView(APIView):
-    """
-    GET /api/v1/recovery-roadmap/actions/
-    List all actions across milestones.
-
-    Query params: action_type, status
-    """
-
+    @extend_schema(
+        tags=["Recovery Roadmap — Actions"],
+        summary="List actions across milestones",
+        parameters=[
+            OpenApiParameter(name="action_type", required=False, type=str),
+            OpenApiParameter(name="status", required=False, type=str),
+        ],
+        responses={200: RoadmapActionSerializer(many=True)},
+    )
     def get(self, request):
         user, err = bearer_auth(request)
         if err:
@@ -121,15 +124,15 @@ class ActionListView(APIView):
         if status_filter:
             qs = qs.filter(status=status_filter)
 
-        serializer = RoadmapActionSerializer(qs[:200], many=True)
-        return success(serializer.data)
+        return success(RoadmapActionSerializer(qs[:200], many=True).data)
 
 
 class ActionDetailView(APIView):
-    """
-    GET /api/v1/recovery-roadmap/actions/{id}/
-    """
-
+    @extend_schema(
+        tags=["Recovery Roadmap — Actions"],
+        summary="Single action",
+        responses={200: RoadmapActionSerializer},
+    )
     def get(self, request, pk: int):
         user, err = bearer_auth(request)
         if err:
@@ -139,20 +142,17 @@ class ActionDetailView(APIView):
             action = RoadmapAction.objects.get(pk=pk, milestone__user=user)
         except RoadmapAction.DoesNotExist:
             return not_found("Roadmap action not found.")
-
-        serializer = RoadmapActionSerializer(action)
-        return success(serializer.data)
+        return success(RoadmapActionSerializer(action).data)
 
 
 @method_decorator(csrf_exempt, name="dispatch")
 class ActionUpdateStatusView(APIView):
-    """
-    PATCH /api/v1/recovery-roadmap/actions/{id}/status/
-    Update action status.
-
-    Body: { "status": "in_progress" | "completed" | "skipped" }
-    """
-
+    @extend_schema(
+        tags=["Recovery Roadmap — Actions"],
+        summary="Update action status (pending / in_progress / completed / skipped)",
+        request=RoadmapActionSerializer,
+        responses={200: RoadmapActionSerializer},
+    )
     def patch(self, request, pk: int):
         user, err = bearer_auth(request)
         if err:
@@ -177,7 +177,7 @@ class ActionUpdateStatusView(APIView):
 
         action.save(update_fields=update_fields)
 
-        # Auto-activate milestone if first action starts
+        # Auto-activate the milestone when its first action starts.
         milestone = action.milestone
         if (
             new_status == RoadmapAction.ActionStatus.IN_PROGRESS
@@ -187,7 +187,7 @@ class ActionUpdateStatusView(APIView):
             milestone.started_at = timezone.now()
             milestone.save(update_fields=["status", "started_at"])
 
-        # Auto-complete milestone if all actions are done
+        # Auto-complete the milestone when every action is done / skipped.
         if new_status in (RoadmapAction.ActionStatus.COMPLETED, RoadmapAction.ActionStatus.SKIPPED):
             remaining = milestone.actions.exclude(
                 status__in=[RoadmapAction.ActionStatus.COMPLETED, RoadmapAction.ActionStatus.SKIPPED],
@@ -197,21 +197,25 @@ class ActionUpdateStatusView(APIView):
                 milestone.completed_at = timezone.now()
                 milestone.save(update_fields=["status", "completed_at"])
 
-        serializer = RoadmapActionSerializer(action)
-        return success(serializer.data)
+        return success(RoadmapActionSerializer(action).data)
 
 
-# ╔══════════════════════════════════════════════════════════════════════════╗
-# ║  PROGRESS                                                                ║
-# ╚══════════════════════════════════════════════════════════════════════════╝
+# ═══════════════════════════════════════════════════════════════════════════
+# PROGRESS — Screen: 90 Days Plan header ("+350" banner)
+# ═══════════════════════════════════════════════════════════════════════════
 
 
 class RoadmapProgressView(APIView):
     """
-    GET /api/v1/recovery-roadmap/progress/
-    Overall roadmap progress summary.
+    Overall roadmap progress, including the projected total score gain that
+    feeds the '+350' banner on the 90 Days Plan screen.
     """
 
+    @extend_schema(
+        tags=["Recovery Roadmap"],
+        summary="Overall progress + projected total score gain (+350 banner)",
+        responses={200: RoadmapProgressSerializer},
+    )
     def get(self, request):
         user, err = bearer_auth(request)
         if err:
@@ -228,18 +232,20 @@ class RoadmapProgressView(APIView):
         active_milestone = milestones.filter(status=RoadmapMilestone.Status.ACTIVE).first()
         current_month_index = active_milestone.month_index if active_milestone else None
 
-        estimated_impact = (
+        completed_impact = (
             actions.filter(status=RoadmapAction.ActionStatus.COMPLETED)
             .aggregate(total=Sum("estimated_score_impact"))["total"]
         ) or 0
+        projected_total = (
+            actions.aggregate(total=Sum("estimated_score_impact"))["total"]
+        ) or 0
 
-        data = {
+        return success(RoadmapProgressSerializer({
             "total_milestones": total_milestones,
             "completed_milestones": completed_milestones,
             "total_actions": total_actions,
             "completed_actions": completed_actions,
             "current_month_index": current_month_index,
-            "estimated_total_score_impact": estimated_impact,
-        }
-        serializer = RoadmapProgressSerializer(data)
-        return success(serializer.data)
+            "estimated_total_score_impact": completed_impact,
+            "projected_total_score_gain": projected_total,
+        }).data)

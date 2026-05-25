@@ -7,6 +7,8 @@ from django.db.models import Count, Sum
 from django.utils import timezone
 from django.utils.decorators import method_decorator
 from django.views.decorators.csrf import csrf_exempt
+from drf_spectacular.utils import OpenApiParameter
+from drf_spectacular.utils import extend_schema
 from rest_framework.views import APIView
 
 from credit_clear.savings.models import AutoSaveRule
@@ -36,13 +38,12 @@ logger = logging.getLogger(__name__)
 
 @method_decorator(csrf_exempt, name="dispatch")
 class SavingsGoalListView(APIView):
-    """
-    GET  /api/v1/savings/goals/
-    POST /api/v1/savings/goals/
-
-    Query params (GET): status
-    """
-
+    @extend_schema(
+        tags=["Savings — Goals"],
+        summary="List savings goals",
+        parameters=[OpenApiParameter(name="status", required=False, type=str)],
+        responses={200: SavingsGoalListSerializer(many=True)},
+    )
     def get(self, request):
         user, err = bearer_auth(request)
         if err:
@@ -57,6 +58,12 @@ class SavingsGoalListView(APIView):
         serializer = SavingsGoalListSerializer(qs[:50], many=True)
         return success(serializer.data)
 
+    @extend_schema(
+        tags=["Savings — Goals"],
+        summary="Create a new savings goal",
+        request=SavingsGoalSerializer,
+        responses={201: SavingsGoalSerializer},
+    )
     def post(self, request):
         user, err = bearer_auth(request)
         if err:
@@ -72,12 +79,11 @@ class SavingsGoalListView(APIView):
 
 @method_decorator(csrf_exempt, name="dispatch")
 class SavingsGoalDetailView(APIView):
-    """
-    GET    /api/v1/savings/goals/{id}/
-    PATCH  /api/v1/savings/goals/{id}/
-    DELETE /api/v1/savings/goals/{id}/
-    """
-
+    @extend_schema(
+        tags=["Savings — Goals"],
+        summary="Get a savings goal",
+        responses={200: SavingsGoalSerializer},
+    )
     def get(self, request, pk: int):
         user, err = bearer_auth(request)
         if err:
@@ -95,6 +101,12 @@ class SavingsGoalDetailView(APIView):
         serializer = SavingsGoalSerializer(goal)
         return success(serializer.data)
 
+    @extend_schema(
+        tags=["Savings — Goals"],
+        summary="Update a savings goal",
+        request=SavingsGoalSerializer,
+        responses={200: SavingsGoalSerializer},
+    )
     def patch(self, request, pk: int):
         user, err = bearer_auth(request)
         if err:
@@ -112,6 +124,11 @@ class SavingsGoalDetailView(APIView):
         serializer.save()
         return success(serializer.data)
 
+    @extend_schema(
+        tags=["Savings — Goals"],
+        summary="Cancel a savings goal",
+        responses={204: None},
+    )
     def delete(self, request, pk: int):
         user, err = bearer_auth(request)
         if err:
@@ -134,11 +151,11 @@ class SavingsGoalDetailView(APIView):
 
 @method_decorator(csrf_exempt, name="dispatch")
 class SavingsTransactionListView(APIView):
-    """
-    GET  /api/v1/savings/goals/{goal_id}/transactions/
-    POST /api/v1/savings/goals/{goal_id}/transactions/
-    """
-
+    @extend_schema(
+        tags=["Savings — Transactions"],
+        summary="List deposit/withdrawal transactions for a goal",
+        responses={200: SavingsTransactionSerializer(many=True)},
+    )
     def get(self, request, goal_id: int):
         user, err = bearer_auth(request)
         if err:
@@ -157,6 +174,12 @@ class SavingsTransactionListView(APIView):
         serializer = SavingsTransactionSerializer(qs, many=True)
         return success(serializer.data)
 
+    @extend_schema(
+        tags=["Savings — Transactions"],
+        summary="Record a deposit / withdrawal against a goal",
+        request=SavingsTransactionCreateSerializer,
+        responses={201: SavingsTransactionSerializer},
+    )
     def post(self, request, goal_id: int):
         user, err = bearer_auth(request)
         if err:
@@ -214,11 +237,11 @@ class SavingsTransactionListView(APIView):
 
 @method_decorator(csrf_exempt, name="dispatch")
 class AutoSaveRuleListView(APIView):
-    """
-    GET  /api/v1/savings/goals/{goal_id}/rules/
-    POST /api/v1/savings/goals/{goal_id}/rules/
-    """
-
+    @extend_schema(
+        tags=["Savings — Auto-Save Rules"],
+        summary="List auto-save rules for a goal",
+        responses={200: AutoSaveRuleSerializer(many=True)},
+    )
     def get(self, request, goal_id: int):
         user, err = bearer_auth(request)
         if err:
@@ -233,6 +256,12 @@ class AutoSaveRuleListView(APIView):
         serializer = AutoSaveRuleSerializer(qs, many=True)
         return success(serializer.data)
 
+    @extend_schema(
+        tags=["Savings — Auto-Save Rules"],
+        summary="Create an auto-save rule",
+        request=AutoSaveRuleSerializer,
+        responses={201: AutoSaveRuleSerializer},
+    )
     def post(self, request, goal_id: int):
         user, err = bearer_auth(request)
         if err:
@@ -256,12 +285,11 @@ class AutoSaveRuleListView(APIView):
 
 @method_decorator(csrf_exempt, name="dispatch")
 class AutoSaveRuleDetailView(APIView):
-    """
-    GET    /api/v1/savings/rules/{id}/
-    PATCH  /api/v1/savings/rules/{id}/
-    DELETE /api/v1/savings/rules/{id}/
-    """
-
+    @extend_schema(
+        tags=["Savings — Auto-Save Rules"],
+        summary="Get an auto-save rule",
+        responses={200: AutoSaveRuleSerializer},
+    )
     def get(self, request, pk: int):
         user, err = bearer_auth(request)
         if err:
@@ -279,6 +307,12 @@ class AutoSaveRuleDetailView(APIView):
         serializer = AutoSaveRuleSerializer(rule)
         return success(serializer.data)
 
+    @extend_schema(
+        tags=["Savings — Auto-Save Rules"],
+        summary="Update an auto-save rule",
+        request=AutoSaveRuleSerializer,
+        responses={200: AutoSaveRuleSerializer},
+    )
     def patch(self, request, pk: int):
         user, err = bearer_auth(request)
         if err:
@@ -296,6 +330,11 @@ class AutoSaveRuleDetailView(APIView):
         serializer.save()
         return success(serializer.data)
 
+    @extend_schema(
+        tags=["Savings — Auto-Save Rules"],
+        summary="Delete an auto-save rule",
+        responses={204: None},
+    )
     def delete(self, request, pk: int):
         user, err = bearer_auth(request)
         if err:
@@ -316,11 +355,11 @@ class AutoSaveRuleDetailView(APIView):
 
 
 class SavingsSummaryView(APIView):
-    """
-    GET /api/v1/savings/summary/
-    Aggregated savings overview.
-    """
-
+    @extend_schema(
+        tags=["Savings"],
+        summary="Aggregated savings overview (totals + percent + rule count)",
+        responses={200: SavingsSummarySerializer},
+    )
     def get(self, request):
         user, err = bearer_auth(request)
         if err:

@@ -10,6 +10,8 @@ from .views import BureauDisputeEscalateView
 from .views import BureauDisputeListView
 from .views import BureauDisputeSubmitView
 from .views import CreditBuildingProductApplyView
+from .views import DisputeCenterView
+from .views import ReportDisputeOrFraudView
 from .views import CreditBuildingProductDetailView
 from .views import CreditBuildingProductListView
 from .views import FraudAlertDetailView
@@ -28,6 +30,9 @@ app_name = "credit_optimization_api"
 urlpatterns = [
     # Dashboard
     path("dashboard/", OptimizationDashboardView.as_view(), name="dashboard"),
+    # Dispute Center — combined dispute + fraud feed for the Hub screen
+    path("dispute-center/", DisputeCenterView.as_view(), name="dispute_center"),
+    path("dispute-center/report/", ReportDisputeOrFraudView.as_view(), name="dispute_center_report"),
     # Optimization Cases
     path("cases/", OptimizationCaseListView.as_view(), name="case_list"),
     path("cases/<int:pk>/", OptimizationCaseDetailView.as_view(), name="case_detail"),

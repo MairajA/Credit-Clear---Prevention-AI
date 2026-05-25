@@ -4,6 +4,8 @@ import logging
 
 from django.utils.decorators import method_decorator
 from django.views.decorators.csrf import csrf_exempt
+from drf_spectacular.utils import OpenApiParameter
+from drf_spectacular.utils import extend_schema
 from rest_framework.views import APIView
 
 from credit_clear.interventions.models import Creditor
@@ -27,11 +29,12 @@ logger = logging.getLogger(__name__)
 
 
 class CreditorListView(APIView):
-    """
-    GET /api/v1/interventions/creditors/
-    List active creditors. Optional ?q= search.
-    """
-
+    @extend_schema(
+        tags=["Interventions — Creditors"],
+        summary="List supported creditors",
+        parameters=[OpenApiParameter(name="q", required=False, type=str, description="Search by name")],
+        responses={200: CreditorSerializer(many=True)},
+    )
     def get(self, request):
         user, err = bearer_auth(request)
         if err:
@@ -47,10 +50,11 @@ class CreditorListView(APIView):
 
 
 class CreditorDetailView(APIView):
-    """
-    GET /api/v1/interventions/creditors/{id}/
-    """
-
+    @extend_schema(
+        tags=["Interventions — Creditors"],
+        summary="Get a single creditor",
+        responses={200: CreditorSerializer},
+    )
     def get(self, request, pk: int):
         user, err = bearer_auth(request)
         if err:
@@ -72,13 +76,15 @@ class CreditorDetailView(APIView):
 
 @method_decorator(csrf_exempt, name="dispatch")
 class InterventionListView(APIView):
-    """
-    GET  /api/v1/interventions/
-    POST /api/v1/interventions/
-
-    Query params (GET): strategy, status
-    """
-
+    @extend_schema(
+        tags=["Interventions"],
+        summary="List the user's interventions (Home AI Guardian list)",
+        parameters=[
+            OpenApiParameter(name="strategy", required=False, type=str),
+            OpenApiParameter(name="status", required=False, type=str),
+        ],
+        responses={200: InterventionListSerializer(many=True)},
+    )
     def get(self, request):
         user, err = bearer_auth(request)
         if err:
@@ -102,6 +108,12 @@ class InterventionListView(APIView):
         serializer = InterventionListSerializer(qs[:100], many=True)
         return success(serializer.data)
 
+    @extend_schema(
+        tags=["Interventions"],
+        summary="Create an intervention",
+        request=InterventionSerializer,
+        responses={201: InterventionSerializer},
+    )
     def post(self, request):
         user, err = bearer_auth(request)
         if err:
@@ -116,10 +128,11 @@ class InterventionListView(APIView):
 
 
 class InterventionDetailView(APIView):
-    """
-    GET /api/v1/interventions/{id}/
-    """
-
+    @extend_schema(
+        tags=["Interventions"],
+        summary="Single intervention with creditor communications",
+        responses={200: InterventionSerializer},
+    )
     def get(self, request, pk: int):
         user, err = bearer_auth(request)
         if err:
@@ -140,11 +153,12 @@ class InterventionDetailView(APIView):
 
 
 class InterventionCancelView(APIView):
-    """
-    PATCH /api/v1/interventions/{id}/cancel/
-    Cancel a pending intervention.
-    """
-
+    @extend_schema(
+        tags=["Interventions"],
+        summary="Cancel a pending intervention",
+        request=None,
+        responses={200: InterventionListSerializer},
+    )
     def patch(self, request, pk: int):
         user, err = bearer_auth(request)
         if err:

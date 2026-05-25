@@ -8,6 +8,8 @@ from django.db.models import Max
 from django.utils import timezone
 from django.utils.decorators import method_decorator
 from django.views.decorators.csrf import csrf_exempt
+from drf_spectacular.utils import OpenApiParameter
+from drf_spectacular.utils import extend_schema
 from rest_framework.views import APIView
 
 from credit_clear.analytics.models import EventLog
@@ -32,13 +34,16 @@ logger = logging.getLogger(__name__)
 
 @method_decorator(csrf_exempt, name="dispatch")
 class EventLogListView(APIView):
-    """
-    GET  /api/v1/analytics/events/
-    POST /api/v1/analytics/events/
-
-    Query params (GET): event_name, event_source, days (default 30)
-    """
-
+    @extend_schema(
+        tags=["Analytics — Events"],
+        summary="List event log entries",
+        parameters=[
+            OpenApiParameter(name="event_name", required=False, type=str),
+            OpenApiParameter(name="event_source", required=False, type=str),
+            OpenApiParameter(name="days", required=False, type=int, description="Look-back window (default 30)"),
+        ],
+        responses={200: EventLogSerializer(many=True)},
+    )
     def get(self, request):
         user, err = bearer_auth(request)
         if err:
@@ -60,6 +65,12 @@ class EventLogListView(APIView):
         serializer = EventLogSerializer(qs[:200], many=True)
         return success(serializer.data)
 
+    @extend_schema(
+        tags=["Analytics — Events"],
+        summary="Record an event",
+        request=EventLogCreateSerializer,
+        responses={201: EventLogCreateSerializer},
+    )
     def post(self, request):
         user, err = bearer_auth(request)
         if err:
@@ -79,13 +90,12 @@ class EventLogListView(APIView):
 
 
 class EventSummaryView(APIView):
-    """
-    GET /api/v1/analytics/events/summary/
-    Aggregated event counts grouped by event_name.
-
-    Query params: days (default 30)
-    """
-
+    @extend_schema(
+        tags=["Analytics — Events"],
+        summary="Aggregated event counts grouped by event_name",
+        parameters=[OpenApiParameter(name="days", required=False, type=int, description="Look-back window (default 30)")],
+        responses={200: EventSummarySerializer(many=True)},
+    )
     def get(self, request):
         user, err = bearer_auth(request)
         if err:
@@ -112,13 +122,16 @@ class EventSummaryView(APIView):
 
 
 class ModelPerformanceMetricListView(APIView):
-    """
-    GET /api/v1/analytics/model-metrics/
-    List ML model performance metrics.
-
-    Query params: metric_name, model_version, days (default 90)
-    """
-
+    @extend_schema(
+        tags=["Analytics — Model Metrics"],
+        summary="List ML model performance metrics",
+        parameters=[
+            OpenApiParameter(name="metric_name", required=False, type=str),
+            OpenApiParameter(name="model_version", required=False, type=str),
+            OpenApiParameter(name="days", required=False, type=int, description="Look-back window (default 90)"),
+        ],
+        responses={200: ModelPerformanceMetricSerializer(many=True)},
+    )
     def get(self, request):
         user, err = bearer_auth(request)
         if err:

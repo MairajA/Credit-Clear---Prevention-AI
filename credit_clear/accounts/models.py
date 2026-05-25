@@ -15,10 +15,21 @@ class FinancialInstitution(TimeStampedModel):
     name = models.CharField(max_length=255)
     provider_key = models.CharField(max_length=100, unique=True)
     website = models.URLField(blank=True)
+    logo_url = models.URLField(blank=True)
+    products = models.JSONField(
+        default=list,
+        blank=True,
+        help_text='e.g. ["Checking", "Savings", "Credit"] — shown under the name in the bank picker',
+    )
+    is_popular = models.BooleanField(
+        default=False,
+        db_index=True,
+        help_text="Surfaced in the POPULAR BANKS section of the bank picker",
+    )
     is_active = models.BooleanField(default=True)
 
     class Meta:
-        ordering = ["name"]
+        ordering = ["-is_popular", "name"]
 
 
 class LinkedAccount(TimeStampedModel):
@@ -52,6 +63,23 @@ class LinkedAccount(TimeStampedModel):
     currency = models.CharField(max_length=8, default="USD")
     balance = models.DecimalField(max_digits=14, decimal_places=2, default=0)
     available_balance = models.DecimalField(max_digits=14, decimal_places=2, default=0)
+    credit_limit = models.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+        default=0,
+        help_text="Card-specific — total credit line (0 for non-card accounts)",
+    )
+    available_credit = models.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+        default=0,
+        help_text="Card-specific — available credit (credit_limit - current_balance)",
+    )
+    is_primary = models.BooleanField(
+        default=False,
+        db_index=True,
+        help_text="Marks the user's primary bank/card — shown with a badge in the UI",
+    )
     status = models.CharField(max_length=20, choices=LinkStatus.choices, default=LinkStatus.PENDING, db_index=True)
     oauth_access_expires_at = models.DateTimeField(null=True, blank=True)
     metadata = models.JSONField(default=dict, blank=True)
@@ -61,6 +89,7 @@ class LinkedAccount(TimeStampedModel):
         indexes = [
             models.Index(fields=["user", "account_type"]),
             models.Index(fields=["status", "updated_at"]),
+            models.Index(fields=["user", "is_primary"]),
         ]
 
 

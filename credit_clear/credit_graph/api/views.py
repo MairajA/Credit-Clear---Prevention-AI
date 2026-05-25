@@ -3,6 +3,8 @@ from __future__ import annotations
 import logging
 
 from django.db.models import Q
+from drf_spectacular.utils import OpenApiParameter
+from drf_spectacular.utils import extend_schema
 from rest_framework.views import APIView
 
 from credit_clear.credit_graph.models import CreditEdge
@@ -24,11 +26,11 @@ logger = logging.getLogger(__name__)
 
 
 class CreditGraphView(APIView):
-    """
-    GET /api/v1/credit-graph/
-    Return the full credit graph (nodes + edges) for the user.
-    """
-
+    @extend_schema(
+        tags=["Credit Graph"],
+        summary="Full credit graph (nodes + edges + summary)",
+        responses={200: CreditGraphSerializer},
+    )
     def get(self, request):
         user, err = bearer_auth(request)
         if err:
@@ -70,12 +72,12 @@ class CreditGraphView(APIView):
 
 
 class CreditNodeListView(APIView):
-    """
-    GET /api/v1/credit-graph/nodes/
-
-    Query params: node_type
-    """
-
+    @extend_schema(
+        tags=["Credit Graph — Nodes"],
+        summary="List graph nodes",
+        parameters=[OpenApiParameter(name="node_type", required=False, type=str)],
+        responses={200: CreditNodeSerializer(many=True)},
+    )
     def get(self, request):
         user, err = bearer_auth(request)
         if err:
@@ -97,11 +99,11 @@ class CreditNodeListView(APIView):
 
 
 class CreditNodeDetailView(APIView):
-    """
-    GET /api/v1/credit-graph/nodes/{id}/
-    Returns node with its connected edges.
-    """
-
+    @extend_schema(
+        tags=["Credit Graph — Nodes"],
+        summary="Get a node with all its connected edges",
+        responses={200: CreditNodeSerializer},
+    )
     def get(self, request, pk: int):
         user, err = bearer_auth(request)
         if err:
@@ -134,12 +136,12 @@ class CreditNodeDetailView(APIView):
 
 
 class CreditEdgeListView(APIView):
-    """
-    GET /api/v1/credit-graph/edges/
-
-    Query params: relation_type
-    """
-
+    @extend_schema(
+        tags=["Credit Graph — Edges"],
+        summary="List graph edges",
+        parameters=[OpenApiParameter(name="relation_type", required=False, type=str)],
+        responses={200: CreditEdgeSerializer(many=True)},
+    )
     def get(self, request):
         user, err = bearer_auth(request)
         if err:

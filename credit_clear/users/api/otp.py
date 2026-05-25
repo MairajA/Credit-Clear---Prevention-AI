@@ -1,9 +1,8 @@
 """
 OTP (One-Time Password) generation and verification.
 
-Supports both phone and email verification flows:
-- Phone Number Verification: 6-digit code entry
-- Forgot Password - Verify Email: 4-digit code with 60s timer
+Supports phone and email verification flows. 4-digit codes match the
+mobile app's OTP input UI (4 boxes with 60s resend cooldown).
 
 Uses Django cache backend (Redis in production) for storage.
 """
@@ -15,7 +14,7 @@ from datetime import timedelta
 
 from django.core.cache import cache
 
-OTP_LENGTH = 6
+OTP_LENGTH = 4
 OTP_TTL = timedelta(minutes=5)
 OTP_MAX_ATTEMPTS = 5
 OTP_COOLDOWN = timedelta(seconds=60)

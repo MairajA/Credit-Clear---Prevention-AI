@@ -10,6 +10,63 @@ from credit_clear.credit_optimization.models import OptimizationCase
 from credit_clear.credit_optimization.models import SettlementAgreement
 
 
+class DisputeCenterItemSerializer(serializers.Serializer):
+    """
+    Normalized row for the Hub → Dispute Center tabs (All / Conflicts / Fraud).
+    Backed by either a BureauDispute or a FraudAlert.
+    """
+
+    id = serializers.IntegerField()
+    type = serializers.ChoiceField(choices=["conflict", "fraud"])
+    title = serializers.CharField()
+    description = serializers.CharField(allow_blank=True)
+    status = serializers.CharField()
+    status_label = serializers.CharField(
+        help_text="UI badge text — e.g. 'In progress' / 'Submitted' / 'Resolved'",
+    )
+    bureau = serializers.CharField(allow_null=True)
+    severity = serializers.CharField(allow_null=True)
+    occurred_at = serializers.DateTimeField(allow_null=True)
+
+
+class DisputeCenterResponseSerializer(serializers.Serializer):
+    tab = serializers.ChoiceField(choices=["all", "conflicts", "fraud"])
+    active_count = serializers.IntegerField()
+    resolved_count = serializers.IntegerField()
+    items = DisputeCenterItemSerializer(many=True)
+
+
+class ReportDisputeOrFraudSerializer(serializers.Serializer):
+    """Body for POST /credit-optimization/dispute-center/report/."""
+
+    type = serializers.ChoiceField(
+        choices=["conflict", "fraud"],
+        help_text="conflict → creates a BureauDispute; fraud → creates a FraudAlert",
+    )
+    title = serializers.CharField(max_length=255)
+    description = serializers.CharField(allow_blank=True, required=False, default="")
+    bureau = serializers.ChoiceField(
+        choices=BureauDispute.Bureau.choices,
+        required=False,
+        help_text="Required when type=conflict",
+    )
+    severity = serializers.ChoiceField(
+        choices=FraudAlert.AlertSeverity.choices,
+        required=False,
+        help_text="Defaults to medium when type=fraud",
+    )
+    affected_account = serializers.CharField(
+        max_length=255, required=False, allow_blank=True, default="",
+    )
+
+    def validate(self, attrs):
+        if attrs["type"] == "conflict" and not attrs.get("bureau"):
+            raise serializers.ValidationError(
+                {"bureau": "Required when reporting a conflict / dispute."},
+            )
+        return attrs
+
+
 # --------------------------------------------------------------------------- #
 #  OPTIMIZATION CASES                                                          #
 # --------------------------------------------------------------------------- #

@@ -1,6 +1,9 @@
 """
 Standardized API response format for Credit Clear.
 
+Also exposes `DetailResponseSerializer` — a one-field serializer that
+drf-spectacular can use to document any endpoint returning `{"detail": "..."}`.
+
 Every endpoint returns one of these structures so the frontend team
 can rely on a single, predictable contract.
 
@@ -31,8 +34,15 @@ from __future__ import annotations
 import math
 from typing import Any
 
+from rest_framework import serializers
 from rest_framework import status as http_status
 from rest_framework.response import Response
+
+
+class DetailResponseSerializer(serializers.Serializer):
+    """Reusable shape for action endpoints that return `{"detail": "..."}`."""
+
+    detail = serializers.CharField()
 
 
 # ---------------------------------------------------------------------------

@@ -5,6 +5,7 @@ from .views import AnalysisLatestView
 from .views import AnalysisListView
 from .views import RecoveryPlanActivateView
 from .views import RecoveryPlanAuthorizeView
+from .views import RecoveryPlanDeclineView
 from .views import RecoveryPlanDetailView
 from .views import RecoveryPlanGenerateView
 from .views import RecoveryPlanListView
@@ -31,4 +32,5 @@ urlpatterns = [
     path("recovery-plans/<int:pk>/progress/", RecoveryPlanProgressView.as_view(), name="recovery_plan_progress"),
     path("recovery-plans/<int:pk>/authorize/", RecoveryPlanAuthorizeView.as_view(), name="recovery_plan_authorize"),
     path("recovery-plans/<int:pk>/activate/", RecoveryPlanActivateView.as_view(), name="recovery_plan_activate"),
+    path("recovery-plans/<int:pk>/decline/", RecoveryPlanDeclineView.as_view(), name="recovery_plan_decline"),
 ]

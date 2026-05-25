@@ -21,7 +21,7 @@ class EducationContentListSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = fields
 
-    def get_user_progress(self, obj):
+    def get_user_progress(self, obj) -> dict | None:
         progress = getattr(obj, "_user_progress", None)
         if progress is None:
             return None

@@ -357,4 +357,52 @@ SPECTACULAR_SETTINGS = {
     "DESCRIPTION": "API documentation for Credit Clear platform.",
     "VERSION": "1.0.0",
     "SERVE_INCLUDE_SCHEMA": False,
+    # Each enum field below gets a unique component name so drf-spectacular
+    # doesn't auto-mangle them into "StatusD01Enum" etc. Values reference
+    # module-level constants in utils.enum_choices (the importer can't reach
+    # nested class attributes like Model.Status.choices).
+    "ENUM_NAME_OVERRIDES": {
+        # status enums
+        "AccountLinkStatusEnum": "credit_clear.utils.enum_choices.ACCOUNT_LINK_STATUS",
+        "TransactionStatusEnum": "credit_clear.utils.enum_choices.TRANSACTION_STATUS",
+        "DetectedSubscriptionStatusEnum": "credit_clear.utils.enum_choices.DETECTED_SUBSCRIPTION_STATUS",
+        "PaymentDueStatusEnum": "credit_clear.utils.enum_choices.PAYMENT_DUE_STATUS",
+        "InterventionStatusEnum": "credit_clear.utils.enum_choices.INTERVENTION_STATUS",
+        "RiskAlertStatusEnum": "credit_clear.utils.enum_choices.RISK_ALERT_STATUS",
+        "RecoveryPlanStatusEnum": "credit_clear.utils.enum_choices.RECOVERY_PLAN_STATUS",
+        "PlanStepStatusEnum": "credit_clear.utils.enum_choices.PLAN_STEP_STATUS",
+        "RoadmapMilestoneStatusEnum": "credit_clear.utils.enum_choices.ROADMAP_MILESTONE_STATUS",
+        "RoadmapActionStatusEnum": "credit_clear.utils.enum_choices.ROADMAP_ACTION_STATUS",
+        "BureauDisputeStatusEnum": "credit_clear.utils.enum_choices.BUREAU_DISPUTE_STATUS",
+        "FraudAlertStatusEnum": "credit_clear.utils.enum_choices.FRAUD_ALERT_STATUS",
+        "OptimizationCaseStatusEnum": "credit_clear.utils.enum_choices.OPTIMIZATION_CASE_STATUS",
+        "NegotiationOfferStatusEnum": "credit_clear.utils.enum_choices.NEGOTIATION_OFFER_STATUS",
+        "NotificationStatusEnum": "credit_clear.utils.enum_choices.NOTIFICATION_STATUS",
+        "SharedAccessStatusEnum": "credit_clear.utils.enum_choices.SHARED_ACCESS_STATUS",
+        "ConversationStatusEnum": "credit_clear.utils.enum_choices.CONVERSATION_STATUS",
+        "CancellationRequestStatusEnum": "credit_clear.utils.enum_choices.CANCELLATION_REQUEST_STATUS",
+        "FallbackPaymentStatusEnum": "credit_clear.utils.enum_choices.FALLBACK_PAYMENT_STATUS",
+        # category enums
+        "NotificationCategoryEnum": "credit_clear.utils.enum_choices.NOTIFICATION_CATEGORY",
+        # source enums
+        "CreditScoreSourceEnum": "credit_clear.utils.enum_choices.CREDIT_SCORE_SOURCE",
+        # content_type enums
+        "CopilotMessageContentTypeEnum": "credit_clear.utils.enum_choices.COPILOT_MESSAGE_CONTENT_TYPE",
+        # frequency enums
+        "SubscriptionFrequencyEnum": "credit_clear.utils.enum_choices.SUBSCRIPTION_FREQUENCY",
+        # alert_type enums
+        "BalanceAlertTypeEnum": "credit_clear.utils.enum_choices.BALANCE_ALERT_TYPE",
+        "FraudAlertTypeEnum": "credit_clear.utils.enum_choices.FRAUD_ALERT_TYPE",
+        # strategy enums
+        "InterventionStrategyEnum": "credit_clear.utils.enum_choices.INTERVENTION_STRATEGY",
+        "RecoveryPlanStrategyEnum": "credit_clear.utils.enum_choices.RECOVERY_PLAN_STRATEGY",
+        # remaining collisions
+        "CreditReportPullStatusEnum": "credit_clear.utils.enum_choices.CREDIT_REPORT_PULL_STATUS",
+        "BillNegotiationStatusEnum": "credit_clear.utils.enum_choices.BILL_NEGOTIATION_STATUS",
+        "SavingsGoalStatusEnum": "credit_clear.utils.enum_choices.SAVINGS_GOAL_STATUS",
+        "ConciergeTicketStatusEnum": "credit_clear.utils.enum_choices.CONCIERGE_TICKET_STATUS",
+        "ConciergeTicketCategoryEnum": "credit_clear.utils.enum_choices.CONCIERGE_TICKET_CATEGORY",
+        "EducationContentTypeEnum": "credit_clear.utils.enum_choices.EDUCATION_CONTENT_TYPE",
+        "OnboardingStepEnum": "credit_clear.utils.enum_choices.ONBOARDING_STEP",
+    },
 }
